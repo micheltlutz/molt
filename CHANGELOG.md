@@ -11,6 +11,12 @@ and are a different version line.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-29
+
+A security release: upgrade. No public item changed. The rendered output changes only for the
+unsafe inputs listed below, and `StaticSiteGenerator` refuses some writes it used to make; the
+steps are in [`MIGRATION.md`](MIGRATION.md).
+
 ### Security
 
 Found in a review of the output surface. Each fix changes what is written for the input it
