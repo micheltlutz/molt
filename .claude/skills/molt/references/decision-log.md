@@ -62,7 +62,13 @@ lose.
 - **WASM arguments are by value** (W1), which consumes the JS handle. *Cost:* callers must not
   reuse a handle; documented in the module and README.
 - **`parallel` implies `ssg`; `cdylib` stays** (A10). *Why:* `parallel` only parallelises
-  `generate_multiple`; wasm-pack needs a `cdylib`.
+  `generate_multiple`; wasm-pack needs a `cdylib`. *Cost:* Cargo builds both crate types for a
+  project that depends on Molt too, and links a 16.7 KB native `libmolt` nobody loads. Clean
+  build of a one-file consumer with and without the `cdylib`, three runs each on Apple
+  silicon (2026-12): dev 0.72–0.73 s against 0.68 s after one warm-up run; release
+  0.89–0.97 s against 0.84–0.88 s; fat LTO 2.81–2.83 s against 2.45–2.49 s. *Changes if:* the
+  third of a second under LTO matters to a real project; the answer then is a separate wasm
+  crate, not dropping the type.
 - **`stats_alloc` as a dev-dependency** (P0). *Why:* `unsafe_code = "forbid"` also covers
   tests, so a counting allocator cannot live in the repo. *Needs:* a licence check by
   `cargo-deny` in CI.

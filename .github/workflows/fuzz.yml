@@ -15,16 +15,27 @@ on:
         description: Seconds to fuzz each target
         type: number
         default: 60
+  # A change to the fuzz setup is tried in the pull request that makes it. This workflow reached
+  # `main` without ever having run and failed every night from the first one (#156). It is still
+  # not a required check: the run is short, and it is there to show that the targets build.
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "fuzz/**"
+      - "scripts/fuzz.sh"
+      - ".github/workflows/fuzz.yml"
 
 # Read-only, like CI. Nothing here writes to the repository; the corpus goes to the Actions
 # cache and a crashing input goes to a workflow artifact.
 permissions:
   contents: read
 
-# One fuzz run at a time. A second would only compete for the same cache.
+# One nightly or manual run at a time: a second would only compete for the same cache. A pull
+# request saves no cache, so each has a group of its own, where a new push replaces the old run.
+# Sharing the group would let a waiting pull request cancel another one that waits.
 concurrency:
-  group: fuzz
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('fuzz-pr-{0}', github.event.pull_request.number) || 'fuzz' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,6 +56,8 @@ jobs:
         with:
           workspaces: fuzz
           cache-on-failure: true
+          # A cache saved from a pull request can be read by that pull request only.
+          save-if: ${{ github.event_name != 'pull_request' }}
       # Pinned: a new cargo-fuzz changes how the targets are built, and that is better seen in a
       # pull request that bumps this number than in a night's run.
       - uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
@@ -60,10 +73,11 @@ jobs:
           restore-keys: fuzz-corpus-
       - name: Fuzz every target
         env:
-          FUZZ_SECONDS: ${{ inputs.seconds || 60 }}
+          FUZZ_SECONDS: ${{ inputs.seconds || (github.event_name == 'pull_request' && 15 || 60) }}
         run: ./scripts/fuzz.sh
+      # Not from a pull request: no later night could read what it saved.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}

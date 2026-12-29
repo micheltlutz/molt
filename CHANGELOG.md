@@ -11,6 +11,23 @@ and are a different version line.
 
 ## [Unreleased]
 
+### Changed
+
+- `Cargo.lock` moves five crates of the test suite's dependency graph off versions that
+  `cargo deny` refuses: `serde`, `serde_core` and `serde_derive` 1.0.229 and `pin-project-lite`
+  0.2.17 were yanked, and `serde_json` 1.0.151 has three advisories (RUSTSEC-2026-0649, -0650
+  and -0659). They come in through `criterion` and `wasm-bindgen-test` only, so the library and
+  its two optional dependencies are unchanged, but the advisory check in CI and in
+  `scripts/verify.sh` failed on every branch.
+
+### Fixed
+
+- The nightly Fuzz workflow had never built its targets: every scheduled run since it reached
+  `main` failed before fuzzing a single input. `cargo fuzz` builds for the platform the
+  `cargo-fuzz` binary was compiled for, its only Linux release binary is musl, and the
+  sanitizers do not link there. `scripts/fuzz.sh` now names the target, the host of the nightly
+  toolchain (#156). Not in the published crate.
+
 ## [2.0.1] - 2026-10-26
 
 A patch release. No public item and no rendered output changed, so there is nothing to migrate.
