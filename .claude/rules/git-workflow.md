@@ -2,6 +2,9 @@
 
 - Branch from `develop`, pull request against `develop`. `main` receives releases only.
   Branch names: `feature/…`, `fix/…`, `docs/…`, `release/<version>`.
+- `main` and `develop` are never deleted, not even with the *Delete branch* button on a merged
+  `develop` into `main` pull request. `origin/<branch>` is a local cache: run
+  `git fetch --prune origin` before branching from it or naming it as a base (L45).
 - Commit subjects start with the kind of change: `Add:`, `Fix:`, `Change:`, `Update:`,
   `Docs:`, `Test:`, `Refactor:`, `Perf:`. One logical change per commit. The body says why
   and, for performance, the numbers. Issues go in the body (`Refs #12`, `Fixes #12`), not

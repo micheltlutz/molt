@@ -4,6 +4,8 @@ paths:
   - "tests/allocations.rs"
   - "tests/performance.rs"
   - "src/core/render.rs"
+  - "src/core/node.rs"
+  - "src/core/attribute.rs"
   - "src/core/escape.rs"
 ---
 

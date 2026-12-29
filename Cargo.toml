@@ -40,8 +40,10 @@ exclude = [
 # `molt-framework` while the library keeps the short name: `use molt::prelude::*`.
 [lib]
 name = "molt"
-# `cdylib` is what wasm-pack links; it is also built on a native `cargo build`, which is
-# harmless but not free. Library users only get the `rlib`.
+# `cdylib` is what wasm-pack links. Cargo builds every crate type listed here, so a project
+# that depends on Molt also links a small native dynamic library that it never loads. Measured
+# on a clean build: under 0.1 s in dev and release, a third of a second under fat LTO. The
+# numbers are in the decision log (A10).
 crate-type = ["cdylib", "rlib"]
 
 [features]
