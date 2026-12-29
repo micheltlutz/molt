@@ -711,3 +711,22 @@ nothing would be reported as fine.
   input that must fail (a glob that matches nothing, a file the map does not list) and see
   the failure before trusting the green.
 - **Guard.** `scripts/check-knowledge-base.sh`
+
+### L44. A tool's default can come from where the tool was built, not from where it runs
+
+(#156, `scripts/fuzz.sh`)
+
+The nightly Fuzz workflow failed on every scheduled run from the day it reached `main`, for two
+months, and no target ever built. `cargo fuzz` passes `--target` to cargo, and its default is
+the platform **cargo-fuzz itself** was compiled for. Its only Linux release binary is musl,
+which is what the install action falls back to, and the sanitizers cannot link a static libc.
+The error asked for a `std` of a target nobody had named, on a host that was gnu all along.
+
+- **Rule.** With a prebuilt build tool, name the target (`--target`, read from `rustc -vV`)
+  instead of taking the tool's default.
+- **Rule.** A workflow only a schedule runs gets one `workflow_dispatch` run on its branch
+  before the merge, and its first scheduled run is read. L43 is the same rule for a workflow
+  that runs only on `main`; this one was outside the gate on purpose, so nothing made it loud.
+- **Rule.** Reproduce a CI-only build failure before pushing a guess: a `cargo-fuzz` built for
+  musl in a gnu container failed the same way on another architecture, and passed with the fix.
+- **Guard.** `scripts/fuzz.sh`, `.github/workflows/fuzz.yml`
