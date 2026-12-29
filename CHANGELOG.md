@@ -11,8 +11,67 @@ and are a different version line.
 
 ## [Unreleased]
 
+### Security
+
+Found in a review of the output surface. Each fix changes what is written for the input it
+names and nothing else: the four golden fixtures are unchanged. The rows a site can find in
+its own output are in [`MIGRATION.md`](MIGRATION.md).
+
+- A comment under an element the browser reads as text is no longer written. In `<script>`,
+  `<style>`, `<noscript>`, `<iframe>`, `<textarea>`, `<title>`, `<xmp>`, `<noembed>` and
+  `<noframes>` there are no comments, so `<!-- … -->` was the element's text and a
+  `</noscript>` in it ended the element: `noscript().child(Node::comment(untrusted))` let
+  `untrusted` write markup.
+- `<textarea>` and `<title>` join the raw-text set. Under them `<` and `>` in a descendant's
+  attribute value are written as `&lt;` and `&gt;`, as under `<noscript>`; before, a
+  `</textarea>` in such a value ended the element.
+- The raw-text set is matched without regard to ASCII case, as a browser matches tag names.
+  `Element::new("NOSCRIPT")`, `"Script"` and `"TextArea"` were ordinary elements to the
+  writer and raw text to the browser, so nothing above applied under them. The tag is still
+  written as given. `core::tags::is_void` and `is_whitespace_sensitive` are unchanged: they
+  match lower case only, and a mismatch there changes the shape of the markup, not who
+  controls it.
+- A raw-text element marked `self_closing(true)` is written with its closing tag:
+  `<iframe src="/x"></iframe>`. HTML has no self-closing form for it, so `<iframe>` and
+  `<iframe />` left the element open, the rest of the page became its text, and a
+  `</iframe>` in a later attribute value ended it.
+- `StaticSiteGenerator::copy_asset`, `copy_dir` and `copy_dir_where` refuse to copy when
+  something already sits at the temporary name. `fs::copy` followed a symbolic link left
+  there (the name is the file name, the process id and a counter), overwrote the file it
+  pointed at, and left the link as the asset. `write_file` and `generate` already refused.
+  A temporary file left by a killed build is refused the same way.
+- A write into an output directory that already had something in it no longer leaves the
+  `.molt-output` marker there. Any write did, after which `clean()` emptied a directory Molt
+  had not made. The first write into a missing or empty directory still marks it, and so
+  does `clean(true)`. **A marker that 2.0.0 or 2.0.1 left in such a directory is still there
+  and still believed: delete it** (`MIGRATION.md`, step 4).
+- No output path can name `.molt-output`. `write_file`, `generate`, `copy_asset` and
+  `copy_asset_hashed` answer `SsgError::InvalidPath` for a path with a component that is the
+  marker's name, in any case and in the spellings a filesystem folds into it (trailing dots
+  and spaces, a `:stream` suffix, the invisible characters HFS+ ignores). Before,
+  `write_file("x", ".molt-output")`, or a page whose slug was `.molt-output`, made the marker
+  in a directory Molt had not made, and `clean()` then emptied it.
+- `copy_dir` and `copy_dir_where` leave a `.molt-output` found in the source behind. Copying
+  a directory Molt had built into one that had files marked the second as Molt's.
+- `clean()` takes only a regular file for the marker. A directory or a symbolic link named
+  `.molt-output` is not it.
+- `copy_dir` no longer copies the output directory into itself when that directory lies
+  inside the source and did not exist before the call, nor the directory the copy lands in:
+  `copy_dir(&out, "backup")` nested `backup/backup/…` until the path was too long.
+- URL policy. `&sol;` is decoded as `&colon;` is, so a raw `data:text&sol;html,…` is written
+  as `#`. On `iframe`, `frame`, `embed` and `object` a `data:` URL passes only when its media
+  type is exactly a raster type: `image/png+xml` passed as a prefix match. A `srcset` is
+  decoded before it is split into candidates. On the SVG animation elements (`animate`, `set`
+  and the other `animate…` tags) `values`, `to`, `from` and `by` are written as `#` when any
+  item is a script URL, because `attributeName="href"` makes them a link's target.
+
 ### Changed
 
+- What the fixes above cost, with 2.0.1 and this version run alternately. The pretty render
+  of a wide, flat tree is about 3% slower (`wide/pretty/1000` 40.1–42.1 µs to 41.7–45.7 µs);
+  every other render benchmark is inside the spread between runs. A site build pays for its
+  filesystem checks: 1,000 pages 108–111 ms to 109–113 ms, 1,000 small assets 155–156 ms to
+  157–163 ms.
 - `Cargo.lock` moves five crates of the test suite's dependency graph off versions that
   `cargo deny` refuses: `serde`, `serde_core` and `serde_derive` 1.0.229 and `pin-project-lite`
   0.2.17 were yanked, and `serde_json` 1.0.151 has three advisories (RUSTSEC-2026-0649, -0650
@@ -22,6 +81,11 @@ and are a different version line.
 
 ### Fixed
 
+- `Element::csp_hash` hashes the children as they are written inside the element, with `<`
+  and `>` escaped in attribute values and comments left out, so the hash matches the page for
+  a `<script>` or `<style>` built from child nodes. It also answers for a tag that is not in
+  lower case. A hash copied into a header for a script or style that has a comment child has
+  to be computed again, because the comment is no longer on the page.
 - The nightly Fuzz workflow had never built its targets: every scheduled run since it reached
   `main` failed before fuzzing a single input. `cargo fuzz` builds for the platform the
   `cargo-fuzz` binary was compiled for, its only Linux release binary is musl, and the

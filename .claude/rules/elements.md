@@ -18,7 +18,9 @@ Five steps add an element. Skipping any of them fails `./scripts/verify.sh`. The
    sorted**: `is_void` binary-searches it, so a misplaced entry silently makes some tags
    non-void (`the_void_set_is_the_html_void_elements` looks each one up and is what catches
    it). It is a `&[&str]`, so there is no length to update, and no array length ever goes
-   back into a public type.
+   back into a public type. If the parser reads the element's content as text (`script`,
+   `textarea`, …), add it to `RAW_TEXT_TAGS` instead: under such an element the writer
+   escapes and drops differently (L46).
 3. If its whitespace is significant, add it to `WHITESPACE_SENSITIVE_TAGS`.
 4. Run `./scripts/generate-tag-catalog.sh` and commit the regenerated `docs/tag-catalog.md`.
    Never edit the catalog by hand; `verify.sh` runs the script with `--check`.

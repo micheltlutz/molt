@@ -15,7 +15,8 @@ is in [`capabilities.md`](capabilities.md).
 | `&amp;amp;` or `&amp;lt;` | you escaped before calling `text()`/`attr()`, which escape themselves | pass the raw value |
 | `<b>` shown literally on the page | you used `text()` for markup | `raw_text()` / `Node::raw()` **only for markup you wrote** |
 | an apostrophe becomes `&#x27;` in HTML but `&apos;` in the sitemap | three escapers exist on purpose *(fixtures)* | do not unify them; |
-| `<` is not escaped inside `alt="…"` | attribute escaping leaves `<` `>` alone *(fixtures)* | it is escaped automatically under `noscript`/`iframe`/`script`/… |
+| `<` is not escaped inside `alt="…"` | attribute escaping leaves `<` `>` alone *(fixtures)* | it is escaped automatically under `noscript`/`iframe`/`script`/`textarea`/`title`/… |
+| markup breaks out of a `<noscript>`, `<iframe>`, `<textarea>` or `<script>` whose child you rendered yourself | `Node::raw(child.render())`: rendered on its own, the child does not know that its parent reads text, so the `<` `>` in its attribute values are not escaped and a comment in it is written | add the element itself, `.child(child)`; `Node::raw` only for markup you wrote |
 | an attribute value breaks out of its quotes | you used `Attribute::raw`, which does **not** escape (it still runs the URL policy) | `Attribute::new`; `raw` only for a value you wrote and already escaped, with a comment |
 | `href="#"` where you wrote a URL | the URL policy blocked `javascript:`, `vbscript:`, `data:text/html` | use a real URL; `trusted_url` only for a URL **you** wrote |
 
@@ -28,6 +29,9 @@ is in [`capabilities.md`](capabilities.md).
 | an attribute is missing | its name holds a space, quote, `=`, `<`, `>`, `/`, a control character, or is empty | fix the name |
 | a boolean attribute shows as `required="true"` | you used `attr("required", "true")` | `bool_attr("required")` |
 | nothing renders for a false `@if` | by design: an empty fragment writes no blank line | — |
+| a comment inside `<script>`, `<style>`, `<noscript>`, `<iframe>`, `<textarea>` or `<title>` is missing | the browser reads those elements as text: `<!-- … -->` there is not a comment, and a closing tag in it ends the element, so since 2.0.2 it is not written | in a script or a style, write the language's own comment with `raw_text`; otherwise put the comment outside the element |
+| `clean()` answers `UnsafeCleanTarget` for a directory the build just wrote into | the directory had something in it before Molt wrote there (a file, a `.DS_Store`, a sub-directory another generator made), so since 2.0.2 the writes did not mark it as Molt's | start the build with `clean(true)` on a missing or empty directory, or adopt it once: `touch dist/.molt-output` |
+| `copy_asset` or `write_file` fails with `AlreadyExists` and the path of a `.molt-<pid>-<n>.tmp` file | something is already at the name of the temporary file: usually one a killed build left, met again because the new build has the same process id (a container) | delete the file the error names, or start the build with `clean(true)` |
 
 ## The output has the wrong shape
 
@@ -35,6 +39,7 @@ is in [`capabilities.md`](capabilities.md).
 | --- | --- | --- |
 | `Element::render()` is one line, `Document::render()` is indented | asymmetric on purpose *(fixtures)* | `render_pretty()` / `render_compact()` / `RenderOptions` |
 | `<pre>`/`<code>`/`<textarea>` contents are not indented | their whitespace is displayed *(fixtures)* | — |
+| `iframe().self_closing(true)` renders `<iframe></iframe>` | HTML has no self-closing form for `iframe`, `script`, `textarea` and the other raw-text tags; left open, the element takes the rest of the page as its text (since 2.0.2) | — |
 | `set_id`/`set_style`/`set_role` replaced my value | those three replace; every other setter appends *(fixtures)* | call it once, or use `attr` |
 | `text("a").text("b")` renders `ab`, and `.child(x).text(y)` puts `y` after `x` | `text` and `raw_text` append in call order since 2.0 (#110); before 2.0 they replaced and always came first | build the string first if you meant to replace |
 | `add_class("a").add_class("b")` gives `class="a b"` | classes append, space-joined | — |

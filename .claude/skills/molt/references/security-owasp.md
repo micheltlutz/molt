@@ -14,17 +14,21 @@ a new such place, add a row *and* a test.
 | input | enters through | made safe by | where |
 | --- | --- | --- | --- |
 | text content | `text()`, `Node::text`, `html!` `"…"`/`(expr)` | `escape_text` (`& < > " '`) on entry | `src/core/escape.rs` |
-| attribute value | `attr()`, `Attribute::new` | `escape_attribute` (`& " '`) on entry; `<` `>` escaped at write under raw-text ancestors | `escape.rs`, `attribute.rs`, `node.rs` |
-| URL attribute value | `href`, `src`, `action`, `ping`, `srcset`, … | scheme policy at write time (`javascript:`, `vbscript:`, `data:text/html` → `#`), also on raw values; on `iframe`/`frame`/`embed`/`object` only raster `data:` images pass | `src/core/url_policy.rs` |
+| attribute value | `attr()`, `Attribute::new` | `escape_attribute` (`& " '`) on entry; `<` `>` escaped at write under raw-text ancestors, `textarea` and `title` included | `escape.rs`, `attribute.rs`, `node.rs` |
+| URL attribute value | `href`, `src`, `action`, `ping`, `srcset`, … | scheme policy at write time (`javascript:`, `vbscript:`, `data:text/html` → `#`), also on raw values, decoded before a list is split; on `iframe`/`frame`/`embed`/`object` a `data:` URL passes only when its media type is exactly a raster type | `src/core/url_policy.rs` |
 | `srcdoc` | `attr("srcdoc", …)` | blocked (written empty) unless `trusted_url` | `url_policy.rs` |
 | attribute **name** | `attr(key, …)` | omitted if it holds space, quote, `=`, `<`, `>`, `/`, control, or is empty | `attribute.rs` |
 | tag **name** | `Element::new`, `new WElement` | element dropped unless letter + `[A-Za-z0-9-_.:]*` | `tags::is_valid_tag_name` |
-| comment body | `Node::comment` | no adjacent hyphens, no trailing hyphen | `node.rs` |
+| comment body | `Node::comment` | no adjacent hyphens, no trailing hyphen; **not written** under a raw-text ancestor, where there are no comments and it would be the element's text | `node.rs` |
+| a raw-text element left open | `self_closing(true)` on `iframe`, `script`, `textarea`, … | written with its closing tag: HTML has no self-closing form for it | `node.rs` |
+| the spelling of a raw-text tag | `Element::new("NOSCRIPT")`, `"Script"`, `"TextArea"` | the raw-text set ignores ASCII case, as the parser does; the tag is written as given | `tags.rs` |
+| SVG animation values | `values`, `to`, `from`, `by` on `animate`, `set`, `animate…` | `#` when any `;`-separated item is a script URL (`attributeName="href"` makes them a link's target) | `url_policy.rs` |
 | `<meta>` name/value | `meta_name`, … | `Attribute::new` (escaped) | `src/seo.rs` |
 | `<link rel="canonical"/"alternate">` href and hreflang | `SeoBuilder::canonical`, `alternate` | `Attribute::new` (escaped); `href` goes through the URL policy, so `javascript:` is written as `#` | `src/seo.rs` |
 | XML text | sitemap, RSS | `escape_xml` (`'` → `&apos;`; XML-illegal characters dropped) | `sitemap.rs`, `feed.rs` |
 | sitemap `<loc>`, RSS `<link>` | `SitemapUrl`, `RssItem`, `RssGenerator` | omitted unless absolute `http(s)` (`url_policy::is_http_url`) | `sitemap.rs`, `feed.rs` |
-| output file path | `StaticSiteGenerator::*` | component whitelist, symlink refusal, atomic write | `src/ssg.rs` |
+| output file path | `StaticSiteGenerator::*` | component whitelist, symlink refusal, atomic write; a temporary name that is taken is refused, by `create_new` for a page and by a check for a copy; a component that names the marker is refused | `src/ssg.rs` |
+| the directory `clean()` empties | `StaticSiteGenerator::clean` | missing, empty, or marked; the marker is a regular file, left only by `clean(true)` and by the first write into a missing or empty directory, never by a path that names it nor by `copy_dir` out of its source | `src/ssg.rs` |
 | indent string | `RenderOptions::with_indent` | only spaces and tabs, at most 16; the field is private | `render.rs`, `wasm.rs` |
 | nesting depth | any tree | `RenderOptions::with_max_depth` drops deeper elements (opt-in) | `render.rs`, `node.rs` |
 | JSON in `<script>` | `seo::json_ld`, `seo::script_json` | `escape_json_script` (JSON `\uXXXX` escapes), not HTML escaping | `escape.rs`, `seo.rs` |
