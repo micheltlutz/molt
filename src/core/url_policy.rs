@@ -40,14 +40,26 @@ const BLOCKED_SCHEMES: &[&str] = &["javascript:", "vbscript:", "data:text/html"]
 const EMBEDDING_TAGS: &[&str] = &["iframe", "frame", "embed", "object"];
 
 /// The `data:` media types an embedding element may still load: raster images.
-const RASTER_DATA_PREFIXES: &[&str] = &[
-    "data:image/png",
-    "data:image/jpeg",
-    "data:image/gif",
-    "data:image/webp",
-    "data:image/avif",
-    "data:image/bmp",
+///
+/// This list allows, so it is matched against the whole media type, never as a prefix:
+/// `image/png+xml` is not `image/png`, and a subtype that ends in `+xml` names an XML
+/// document.
+const RASTER_MEDIA_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/bmp",
 ];
+
+/// The attributes of an SVG animation element that hold what it writes into its target.
+///
+/// `<a><animate attributeName="href" values="javascript:…">` makes the link navigate to the
+/// value, as if it had been its `href`. The writer sees one attribute at a time and cannot
+/// tell what `attributeName` says, so these are checked whatever they animate: a script URL
+/// is not a colour or a length either.
+const ANIMATION_VALUE_ATTRIBUTES: &[&str] = &["values", "to", "from", "by"];
 
 /// Whether `url` is an absolute `http://` or `https://` URL.
 ///
@@ -116,10 +128,13 @@ pub fn is_blocked(key: &str, value: &str) -> bool {
 
 /// As [`is_blocked`], for an attribute on the element `tag`.
 ///
-/// The tag matters for one rule: on `iframe`, `frame`, `embed` and `object`, a `src` or
-/// `data` that starts with `data:` is blocked unless it is a raster image. Those elements
-/// load a document, and `data:image/svg+xml`, `data:application/xhtml+xml` and the like run
-/// script in it. The same URL on an `<img>` is inert and is left alone.
+/// The tag matters for two rules. On `iframe`, `frame`, `embed` and `object`, a `src` or
+/// `data` that starts with `data:` is blocked unless its media type is exactly a raster
+/// image. Those elements load a document, and `data:image/svg+xml`,
+/// `data:application/xhtml+xml` and the like run script in it. The same URL on an `<img>` is
+/// inert and is left alone. And on an SVG animation element (`animate`, `set` and the other
+/// `animate…` tags), `values`, `to`, `from` and `by` are blocked when any `;`-separated item
+/// is a script URL, because `attributeName="href"` makes each of them the link's target.
 ///
 /// # Examples
 /// ```
@@ -127,7 +142,10 @@ pub fn is_blocked(key: &str, value: &str) -> bool {
 /// assert!(is_blocked_in("iframe", "src", "data:image/svg+xml,<svg onload=alert(1)>"));
 /// assert!(!is_blocked_in("img", "src", "data:image/svg+xml;base64,PHN2Zz4="));
 /// assert!(!is_blocked_in("iframe", "src", "data:image/png;base64,AAAA"));
+/// assert!(is_blocked_in("iframe", "src", "data:image/png+xml,<svg/>"));
 /// assert!(is_blocked_in("iframe", "srcdoc", "<script>alert(1)</script>"));
+/// assert!(is_blocked_in("animate", "values", "#a;javascript:alert(1)"));
+/// assert!(!is_blocked_in("animate", "values", "0;1;0"));
 /// ```
 #[must_use]
 pub fn is_blocked_in(tag: &str, key: &str, value: &str) -> bool {
@@ -135,10 +153,10 @@ pub fn is_blocked_in(tag: &str, key: &str, value: &str) -> bool {
         return !value.is_empty();
     }
     if eq_ignore_ascii_case(key, SRCSET) {
-        return srcset_candidates(value).any(is_script_url);
+        return any_item_is_script_url(value, ',');
     }
     if !is_url_attribute(key) {
-        return false;
+        return is_animation_value(tag, key) && any_item_is_script_url(value, ';');
     }
     if value.bytes().any(|byte| byte == b'&' || byte <= b' ') {
         let normalized = normalize(value);
@@ -147,27 +165,47 @@ pub fn is_blocked_in(tag: &str, key: &str, value: &str) -> bool {
     has_blocked_scheme(value) || blocked_for_embedding(tag, key, value)
 }
 
-/// The URL of each candidate in a `srcset`: the first whitespace-delimited token after a comma.
-fn srcset_candidates(value: &str) -> impl Iterator<Item = &str> {
-    value
-        .split(',')
-        .filter_map(|candidate| candidate.split_whitespace().next())
+/// Whether any item of a list of URLs is a script URL: the candidates of a `srcset`, split
+/// at `,`, or the values of an SVG animation, split at `;`.
+///
+/// Decoded first and split second, which is the order a browser works in: `&#44` is the
+/// comma that starts the next candidate. Normalising also drops the whitespace before each
+/// item, and what follows the URL (a `srcset` descriptor) does not matter to a prefix test.
+fn any_item_is_script_url(value: &str, separator: char) -> bool {
+    normalize(value).split(separator).any(has_blocked_scheme)
 }
 
-fn is_script_url(url: &str) -> bool {
-    has_blocked_scheme(&normalize(url))
+/// Whether `key` on `tag` is one of the values an SVG animation writes into its target.
+fn is_animation_value(tag: &str, key: &str) -> bool {
+    if !ANIMATION_VALUE_ATTRIBUTES
+        .iter()
+        .any(|name| eq_ignore_ascii_case(key, name))
+    {
+        return false;
+    }
+    // `svg:animate` is the same element in a page served as XML.
+    let local = tag.rsplit(':').next().unwrap_or(tag);
+    eq_ignore_ascii_case(local, "set") || starts_with_ignore_case(local, "animate")
 }
 
 /// A `data:` document loaded by an element that runs documents, and not a raster image.
 fn blocked_for_embedding(tag: &str, key: &str, normalized: &str) -> bool {
-    EMBEDDING_TAGS
+    let embeds = EMBEDDING_TAGS
         .iter()
         .any(|name| eq_ignore_ascii_case(tag, name))
-        && (eq_ignore_ascii_case(key, "src") || eq_ignore_ascii_case(key, "data"))
-        && starts_with_ignore_case(normalized, "data:")
-        && !RASTER_DATA_PREFIXES
-            .iter()
-            .any(|prefix| starts_with_ignore_case(normalized, prefix))
+        && (eq_ignore_ascii_case(key, "src") || eq_ignore_ascii_case(key, "data"));
+    if !embeds || !starts_with_ignore_case(normalized, "data:") {
+        return false;
+    }
+    // The media type ends at the first `;` (a parameter) or `,` (the data).
+    let after_scheme = &normalized["data:".len()..];
+    let media_type = after_scheme
+        .split([';', ','])
+        .next()
+        .unwrap_or(after_scheme);
+    !RASTER_MEDIA_TYPES
+        .iter()
+        .any(|allowed| eq_ignore_ascii_case(media_type, allowed))
 }
 
 fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
@@ -206,6 +244,10 @@ fn has_blocked_scheme(value: &str) -> bool {
 /// Named references are case-sensitive and require `;`. Numeric references accept an
 /// optional `;`, matching what browsers do. The result is not decoded again, so
 /// `&amp;` stays `&amp;` rather than becoming `&`.
+///
+/// Only the named references this module's comparisons can turn on are decoded; see
+/// [`named_reference`]. Any other is left as written, which the block list never matches
+/// and the raster allow list never accepts.
 fn normalize(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
@@ -271,6 +313,13 @@ fn numeric_reference(after: &str) -> Option<(char, usize)> {
     Some((char::from_u32(code).unwrap_or('\u{FFFD}'), index))
 }
 
+/// The named references that matter here, which is every one that decodes to a character the
+/// policy compares or splits at.
+///
+/// The blocked prefixes are letters, `:` and `/`, and the one named reference that gives
+/// ASCII letters is `&fjlig;` (`fj`), which none of them contains. A browser also removes
+/// tabs and newlines from a URL. Lists are split at `,` and `;`, which
+/// is also where a `data:` media type ends.
 fn named_reference(after: &str) -> Option<(char, usize)> {
     let end = after
         .char_indices()
@@ -280,6 +329,9 @@ fn named_reference(after: &str) -> Option<(char, usize)> {
     let semi = window.find(';')?;
     let scalar = match &window[..semi] {
         "colon" => ':',
+        "sol" => '/',
+        "comma" => ',',
+        "semi" => ';',
         "Tab" => '\t',
         "NewLine" => '\n',
         _ => return None,
@@ -499,6 +551,156 @@ mod tests {
         assert_eq!(
             tag("a", &Attribute::raw("href", "java&COLON;x")),
             r#"<a href="java&COLON;x"></a>"#
+        );
+    }
+
+    /// `/` has a name too, and `data:text/html` is the one blocked prefix with a `/` in it.
+    #[test]
+    fn a_named_slash_cannot_spell_a_data_document() {
+        for url in [
+            "data:text&sol;html,<script>alert(1)</script>",
+            "data&colon;text&sol;html,x",
+            "DATA:TEXT&sol;HTML,x",
+            "data:text&#47;html,x",
+        ] {
+            assert_eq!(
+                tag("a", &Attribute::raw("href", url)),
+                r##"<a href="#"></a>"##,
+                "{url:?}"
+            );
+        }
+        // `Attribute::new` escapes the `&`, and the browser then reads no `/` there.
+        assert_eq!(
+            tag("a", &Attribute::new("href", "data:text&sol;html,x")),
+            r#"<a href="data:text&amp;sol;html,x"></a>"#
+        );
+    }
+
+    /// The raster list *allows*, so it has to match the whole media type. As a prefix it let
+    /// `image/png+xml` through, and a subtype that ends in `+xml` names an XML document.
+    #[test]
+    fn an_embedded_data_url_passes_only_as_exactly_a_raster_type() {
+        for url in [
+            "data:image/png+xml,<svg xmlns=http://www.w3.org/2000/svg onload=alert(1)>",
+            "data:image/pngx,AAAA",
+            "data:image/gif+xml;base64,AAAA",
+            "data:image/jpegxl;base64,AAAA",
+            "data:IMAGE/PNG+XML,x",
+        ] {
+            assert_eq!(
+                iframe().attr("src", url).render(),
+                r##"<iframe src="#"></iframe>"##,
+                "{url:?}"
+            );
+        }
+        // A reference the policy does not decode is not a raster type either.
+        for url in ["data:image/png&plus;xml,x", "data:image/png&#43;xml,x"] {
+            assert_eq!(
+                Element::new("object")
+                    .add_attribute(Attribute::raw("data", url))
+                    .render(),
+                r##"<object data="#"></object>"##,
+                "{url:?}"
+            );
+        }
+        for url in [
+            "data:image/png;base64,AAAA",
+            "data:IMAGE/PNG,AAAA",
+            "data:image/jpeg;charset=x;base64,AAAA",
+            " data:image/webp ;base64,AAAA",
+            "data:image/gif",
+        ] {
+            assert_eq!(
+                iframe().attr("src", url).render(),
+                format!(r#"<iframe src="{url}"></iframe>"#),
+                "{url:?}"
+            );
+        }
+        assert_eq!(
+            Element::new("embed")
+                .add_attribute(Attribute::raw(
+                    "src",
+                    "data:image&sol;png&semi;base64&comma;AAAA"
+                ))
+                .render(),
+            r#"<embed src="data:image&sol;png&semi;base64&comma;AAAA">"#,
+            "the references a browser decodes into the type are decoded here too"
+        );
+    }
+
+    /// An SVG animation writes its values into the attribute `attributeName` names, and that
+    /// can be the `href` of the link around it: the link then navigates to the value.
+    #[test]
+    fn an_svg_animation_cannot_carry_a_script_url_into_an_href() {
+        for name in [
+            "animate",
+            "set",
+            "ANIMATE",
+            "animateTransform",
+            "svg:animate",
+        ] {
+            for key in ["values", "to", "from", "by", "VALUES"] {
+                let element = Element::new(name)
+                    .attr("attributeName", "href")
+                    .attr(key, "javascript:alert(1)");
+                assert_eq!(
+                    element.render(),
+                    format!(r##"<{name} attributeName="href" {key}="#"></{name}>"##)
+                );
+            }
+        }
+        // Any item of the list, however the `;` before it is spelled.
+        for values in [
+            "https://example.org/;javascript:alert(1)",
+            "#a; java\tscript:alert(1)",
+            "#a&#59javascript:alert(1)",
+            "#a&semi;javascript&colon;alert(1)",
+        ] {
+            assert_eq!(
+                Element::new("animate")
+                    .add_attribute(Attribute::raw("values", values))
+                    .render(),
+                r##"<animate values="#"></animate>"##,
+                "{values:?}"
+            );
+        }
+        // What an animation is for is untouched, and so are the same names elsewhere.
+        assert_eq!(
+            Element::new("animate")
+                .attr("attributeName", "opacity")
+                .attr("values", "0;1;0")
+                .attr("from", "#fff")
+                .render(),
+            r##"<animate attributeName="opacity" values="0;1;0" from="#fff"></animate>"##
+        );
+        assert_eq!(
+            Element::new("router-link")
+                .attr("to", "javascript:x")
+                .render(),
+            r#"<router-link to="javascript:x"></router-link>"#
+        );
+    }
+
+    /// A browser decodes the value and then splits it, so `&#44` is the comma that starts the
+    /// next candidate.
+    #[test]
+    fn a_srcset_is_decoded_before_it_is_split() {
+        for srcset in [
+            "/a.png 1x&#44javascript:alert(1) 2x",
+            "/a.png 1x&comma; javascript:alert(1) 2x",
+        ] {
+            assert_eq!(
+                tag("img", &Attribute::raw("srcset", srcset)),
+                r##"<img srcset="#"></img>"##,
+                "{srcset:?}"
+            );
+        }
+        assert_eq!(
+            tag(
+                "img",
+                &Attribute::raw("srcset", "/a.png?x=1&amp;y=2 1x, /b.png 2x")
+            ),
+            r#"<img srcset="/a.png?x=1&amp;y=2 1x, /b.png 2x"></img>"#
         );
     }
 
