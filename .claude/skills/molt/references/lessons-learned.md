@@ -732,3 +732,25 @@ The error asked for a `std` of a target nobody had named, on a host that was gnu
 - **Rule.** Reproduce a CI-only build failure before pushing a guess: a `cargo-fuzz` built for
   musl in a gnu container failed the same way on another architecture, and passed with the fix.
 - **Guard.** `scripts/fuzz.sh`, `.github/workflows/fuzz.yml`
+
+### L45. A branch the configuration names is never deleted, and `origin/<branch>` is not the remote
+
+(`.github/dependabot.yml`, `.claude/rules/git-workflow.md`)
+
+`gh pr create --base develop` answered "Base ref must be a branch". `develop` had been deleted
+on GitHub six seconds after #155 (`develop` into `main`) merged, with the *Delete branch* button
+that every merged pull request shows. For two months nothing could be opened against it, and
+Dependabot, whose `target-branch` is `develop`, has no run after 2026-10-24. The session had
+branched from `origin/develop` all the same: a plain `git fetch` keeps the tracking ref of a
+branch that is gone, so the name resolved to a commit two months old.
+
+- **Rule.** `main` and `develop` are never deleted. After a `develop` into `main` merge, leave
+  the button alone; if `develop` is gone, recreate it from `main` before anything else.
+- **Rule.** Before branching from a remote branch or naming it as a base, ask the remote:
+  `git fetch --prune origin`, or `git ls-remote --heads origin <branch>`. A tracking ref is a
+  local cache.
+- **Rule.** A branch named in `dependabot.yml` or under a workflow's `branches:` is a
+  dependency on that branch existing. When a tool that opens pull requests goes quiet, check
+  that its target is still there.
+- **Guard.** `.claude/rules/git-workflow.md`, `.github/dependabot.yml`,
+  `.github/workflows/ci.yml`
