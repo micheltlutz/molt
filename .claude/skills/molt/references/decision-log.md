@@ -135,6 +135,73 @@ port found, and where it was reported, is in `docs/history/`. *Examples:* `isPer
   reviewers on the `release` environment were tried on 1.0.1 and removed: a solo maintainer
   approving their own deployment is a click, not a review.
 
+## The review of 2.0.1 (2.0.2)
+
+- **A comment under a raw-text ancestor is dropped, not escaped.** *Why:* raw text has no
+  comment and no escape: in `<script>` an `&lt;` is those four characters. Drop, never repair.
+  *Changes if:* never for these elements; a new node kind gets its own answer (L46).
+- **Only the raw-text set ignores ASCII case; `is_void` and `is_whitespace_sensitive` match
+  lower case, as they did.** *Why:* an upper-case raw-text tag the writer takes for an ordinary
+  element is a script that runs (L46), so that lookup compares as the parser does. The other
+  two decide shape, not safety: `Element::new("IMG")` is written `<IMG></IMG>` and a `<PRE>`
+  is indented inside, wrong markup that runs nothing (the breakout property in
+  `tests/invariants.rs` builds its trees with `IMG` and `Br`). The tag is written as the
+  caller spelled it either way: lower-casing on entry would change every SVG tag in camel
+  case (`linearGradient`, `foreignObject`). *Rejected:* all three sets, written and measured
+  first. It made `Element::new("Link").text("Home")`, an ordinary element in 2.0.1, a void one
+  whose text is dropped: content lost in a patch release, and no script stopped by it. Its 12
+  to 20% on the wide benchmarks was the scan that replaced `is_void`'s binary search, not the
+  case folding; that scan alone is a candidate for its own change (the numbers are in
+  `performance.md`). *Changes if:* a minor release decides that `IMG` is `img`, with its row
+  in `MIGRATION.md`.
+- **A raw-text tag marked `self_closing` gets its closing tag; any other non-void tag keeps the
+  void shape.** *Why:* an unclosed `<div>` changes nesting, an unclosed `<iframe>` or `<script>`
+  takes the rest of the page as text and makes every later attribute value a way out.
+  *Changes if:* a major version stops accepting `self_closing` on a non-void tag.
+- **`copy_asset` checks that its temporary name is free instead of claiming it.** *Why:* the
+  two ways of claiming it were measured on APFS and refused. A `create_new` file filled by
+  `io::copy` gives up the clone `fs::copy` makes: a 200 MiB asset went from 0.18 ms to 141 ms
+  (213 ms on the external volume), and takes real disk space. A directory made for each copy
+  keeps the clone and costs `mkdir` and `rmdir`: 1,000 small assets went from 150 to 262 ms.
+  The check costs one `lstat` (150 to 153–155 ms) and closes what `SECURITY.md` promises, a
+  link that is there before the build. It is not atomic with the copy, like the link check in
+  `resolve`, and `SECURITY.md` says a link made while a build runs is not closed. *Changes
+  if:* `std` gains an exclusive clone, or the threat model takes in a writer racing the
+  build, in which case `resolve` has to change with it.
+- **The marker is left only in a directory that was missing or empty, and the generator keeps
+  no state about it.** *Why:* L47. The question costs one `lstat` once the marker exists;
+  caching the answer in `StaticSiteGenerator` would make a `Clone` value carry a fact about the
+  disk that another process can change. A directory that holds only a sub-directory, or
+  only a `.DS_Store`, is not claimed either: telling whose the entries are would cost a
+  listing on every write into an unmarked directory and still be a guess, and the refusal
+  deletes nothing. *Changes if:* a build has to adopt a directory in code, which would be a
+  new `pub` method and the owner's call.
+- **The marker's name is refused as a path, in every spelling a filesystem folds into it.**
+  *Why:* L49. The comparison is wider than `==` because the name that reaches the disk is
+  the filesystem's: case on APFS and NTFS, the zero-width and directional marks on HFS+
+  (both run on a disk image), trailing dots and spaces and `name:stream` on Windows (by
+  rule, not run). *Rejected:* checking the marker's content, which `copy_dir` of a directory
+  Molt built satisfies; and looking for a marker that appeared after a write, whose undo
+  cannot be atomic. *Changes if:* the proof moves out of the directory it speaks for.
+- **SVG animation values are checked whatever `attributeName` says.** *Why:* the writer sees
+  one attribute at a time; reading the element's other attributes would make the policy depend
+  on their order and on how the name's value is spelled. No legitimate animation value is a
+  script URL. `meta refresh` stays unchecked for the reason given under batch D.
+- **Only the named references the comparisons turn on are decoded** (`colon`, `sol`, `comma`,
+  `semi`, `Tab`, `NewLine`), not the whole HTML table. *Why:* the blocked prefixes are letters,
+  `:` and `/`, the one named reference that gives ASCII letters is `&fjlig;` (`fj`, in none of
+  them), and the raster list matches whole media types, so an undecoded reference fails
+  closed. *Changes if:* a comparison is added that turns on
+  another character.
+- **A `Markup` moved from a `Node::Comment` into a `Node::Text` is documented, not prevented.**
+  *Why:* the two fixes that prevent it were weighed and left for a major version. A kind tag
+  in `Markup` puts a branch on every text write, and its cost in the size of a node was not
+  measured, for code a caller has to write on purpose; escaping comment content as text
+  breaks conditional comments
+  (`<!--[if mso]>` in HTML for e-mail). `SECURITY.md` and the type's rustdoc say it, and name
+  the grep (`Node::Text(`, `Node::Raw(`). *Changes if:* a major version gives the three
+  variants three payload types.
+
 ## Repository layout for agents (2026-10-20)
 
 - **`AGENTS.md` is the map; the rules live in `.claude/rules/`, one file per topic, scoped

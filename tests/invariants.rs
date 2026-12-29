@@ -302,7 +302,20 @@ fn text_children_can_only_ever_add_text() {
 /// and spaces trimmed. Narrower than the implementation's own rule on purpose: anything a
 /// real browser would treat as `javascript:` must be caught.
 fn browser_url(written: &str) -> String {
-    let named: &[(&str, char)] = &[("&colon;", ':'), ("&Tab;", '\t'), ("&NewLine;", '\n')];
+    browser_clean(&browser_decode(written))
+}
+
+/// The first step: the one pass of character-reference decoding every attribute value gets,
+/// before the attribute's own grammar (a URL, a list of them) reads it.
+fn browser_decode(written: &str) -> String {
+    let named: &[(&str, char)] = &[
+        ("&colon;", ':'),
+        ("&sol;", '/'),
+        ("&comma;", ','),
+        ("&semi;", ';'),
+        ("&Tab;", '\t'),
+        ("&NewLine;", '\n'),
+    ];
     let mut decoded = String::new();
     let mut rest = written;
     while let Some(index) = rest.find('&') {
@@ -342,6 +355,11 @@ fn browser_url(written: &str) -> String {
     }
     decoded.push_str(rest);
     decoded
+}
+
+/// The second step, what the URL parser does to a decoded value before it reads the scheme.
+fn browser_clean(decoded: &str) -> String {
+    decoded
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
         .collect::<String>()
@@ -374,6 +392,11 @@ const URL_PIECES: &[&str] = &[
     "vb",
     "data",
     "text/html",
+    "text&sol;html",
+    "text&#47;html",
+    "data:text",
+    "&sol;",
+    "html",
     ",",
     "alert(1)",
     "//",
@@ -428,6 +451,187 @@ fn no_url_attribute_writes_a_script_url_however_it_is_spelled() {
             "{written:?} is written but the policy still blocks it"
         );
     }
+}
+
+/// The value `key` has in `rendered`, the markup of one element.
+fn written_value<'a>(rendered: &'a str, key: &str) -> &'a str {
+    let opening = format!(" {key}=\"");
+    let start = rendered
+        .find(&opening)
+        .unwrap_or_else(|| panic!("{key} is not in {rendered:?}"))
+        + opening.len();
+    let length = rendered[start..]
+        .find('"')
+        .unwrap_or_else(|| panic!("{key} is not closed in {rendered:?}"));
+    &rendered[start..start + length]
+}
+
+/// Script URLs whole, and the ways of spelling the two separators a list is split at.
+const LIST_PIECES: &[&str] = &[
+    "javascript:",
+    "JaVaScRiPt:",
+    "java&Tab;script:",
+    "javascript&colon;",
+    "vbscript:",
+    "data:text/html",
+    "data:text&sol;html",
+    ",",
+    "&#44",
+    "&#44;",
+    "&#x2C;",
+    "&comma;",
+    ";",
+    "&#59",
+    "&#59;",
+    "&#x3b;",
+    "&semi;",
+    " ",
+    "&NewLine;",
+    "/a.png",
+    "1x",
+    "2x",
+    "alert(1)",
+    "x",
+    "#",
+];
+
+/// `srcset` is a list of URLs, and so are the values an SVG animation writes into the
+/// attribute it animates, which can be a link's `href`. A browser decodes the attribute and
+/// splits it after, so a separator spelled as a reference separates all the same.
+#[test]
+fn a_script_url_is_not_written_as_an_item_of_a_list() {
+    // The element, the attribute, and what separates the items of its value.
+    const LISTS: &[(&str, &str, char)] = &[
+        ("img", "srcset", ','),
+        ("source", "SrcSet", ','),
+        ("animate", "values", ';'),
+        ("set", "to", ';'),
+        ("animateTransform", "from", ';'),
+        ("ANIMATE", "by", ';'),
+    ];
+    let mut rng = Rng::new(0xA11C_E00C);
+    let (mut kept, mut replaced) = (0, 0);
+    for round in 0..30_000 {
+        let pieces = 1 + rng.below(6);
+        let value: String = (0..pieces).map(|_| *rng.pick(LIST_PIECES)).collect();
+        let (tag, key, separator) = *rng.pick(LISTS);
+        let attribute = if round % 2 == 0 {
+            Attribute::new(key, &value)
+        } else {
+            Attribute::raw(key, value.clone())
+        };
+        let rendered = Element::new(tag).add_attribute(attribute).render();
+        let written = written_value(&rendered, key);
+        if written == "#" {
+            replaced += 1;
+        } else {
+            kept += 1;
+        }
+        for item in browser_decode(written).split(separator) {
+            let seen_by_browser = browser_clean(item);
+            for scheme in ["javascript:", "vbscript:", "data:text/html"] {
+                assert!(
+                    !seen_by_browser.starts_with(scheme),
+                    "<{tag} {key}={value:?}> was written as {rendered:?}, where a browser reads the item {seen_by_browser:?}"
+                );
+            }
+        }
+    }
+    // Both outcomes have to happen, or the loop above proved nothing.
+    assert!(
+        kept > 1_000 && replaced > 1_000,
+        "{kept} kept, {replaced} replaced"
+    );
+}
+
+/// Media types a frame shows as a picture, ones it renders as a document, and near misses.
+const DATA_URL_PIECES: &[&str] = &[
+    "data:",
+    "DATA:",
+    "data&colon;",
+    "da&Tab;ta:",
+    "image/png",
+    "IMAGE/PNG",
+    "image/gif",
+    "image/",
+    "png",
+    "image/svg+xml",
+    "+xml",
+    "text/html",
+    "text&sol;html",
+    "text&#47;html",
+    "text/xml",
+    "application/xhtml+xml",
+    ";base64",
+    ";",
+    ",",
+    "&comma;",
+    " ",
+    "AAAA",
+    "x",
+    "https://e.com/",
+];
+
+/// Whether a frame renders a `data:` URL of this media type as a document, which can run
+/// script: HTML, and every XML type. SVG and XHTML are XML types, and so is any type whose
+/// name ends in `+xml`, `image/png+xml` included.
+fn is_a_document_type(media_type: &str) -> bool {
+    matches!(media_type, "text/html" | "text/xml" | "application/xml")
+        || media_type.ends_with("+xml")
+}
+
+#[test]
+fn a_frame_is_not_given_a_data_url_it_would_render_as_a_document() {
+    const FRAMES: &[(&str, &str)] = &[
+        ("iframe", "src"),
+        ("IFrame", "SRC"),
+        ("frame", "src"),
+        ("embed", "src"),
+        ("object", "data"),
+    ];
+    let mut rng = Rng::new(0xA11C_E00D);
+    let (mut pictures, mut replaced) = (0, 0);
+    for round in 0..30_000 {
+        // Three values in four open with a spelling of the scheme, so that most of them are
+        // `data:` URLs and the media type is what decides.
+        let mut value = String::new();
+        if rng.below(4) != 0 {
+            value.push_str(DATA_URL_PIECES[rng.below(4)]);
+        }
+        for _ in 0..=rng.below(4) {
+            value.push_str(DATA_URL_PIECES[rng.below(DATA_URL_PIECES.len())]);
+        }
+        let (tag, key) = *rng.pick(FRAMES);
+        let attribute = if round % 2 == 0 {
+            Attribute::new(key, &value)
+        } else {
+            Attribute::raw(key, value.clone())
+        };
+        let rendered = Element::new(tag).add_attribute(attribute).render();
+        let written = written_value(&rendered, key);
+        if written == "#" {
+            replaced += 1;
+        }
+        let seen_by_browser = browser_url(written);
+        let Some(after_scheme) = seen_by_browser.strip_prefix("data:") else {
+            continue;
+        };
+        // The media type runs to the first `;` (a parameter) or `,` (the data).
+        let media_type = after_scheme
+            .split([';', ','])
+            .next()
+            .unwrap_or(after_scheme)
+            .trim();
+        assert!(
+            !is_a_document_type(media_type),
+            "<{tag} {key}={value:?}> was written as {rendered:?}, which a browser loads as {media_type:?}"
+        );
+        pictures += 1;
+    }
+    assert!(
+        pictures > 500 && replaced > 1_000,
+        "{pictures} data: URLs written, {replaced} replaced"
+    );
 }
 
 #[test]
@@ -519,6 +723,192 @@ fn any_tree_renders_deterministically_in_every_mode_without_panicking() {
         // No tag the writer dropped may leave a blank line behind in pretty mode.
         let pretty = tree.render_pretty();
         assert!(!pretty.contains("\n\n"), "blank line in {pretty:?}");
+    }
+}
+
+// ---- The output as a browser reads it ----------------------------------------------------
+
+/// The elements a browser reads as text: raw text, and the two that are escapable raw text.
+/// Written here on its own, not taken from the crate, so the model is an independent reference.
+const TEXT_ELEMENTS: &[&str] = &[
+    "iframe", "noembed", "noframes", "noscript", "script", "style", "textarea", "title", "xmp",
+];
+
+/// The names of the start tags an HTML tokenizer finds in `html`, lower-cased.
+///
+/// A model of the parts of the tokenizer that decide where markup begins: a quoted attribute
+/// value hides what is in it, a comment runs to `-->` or `--!>`, and the body of a text
+/// element runs to the first `</name` whatever lies in between. It leaves out foreign content
+/// and the script double-escape states, which the generator below never produces.
+fn tags_a_browser_reads(html: &str) -> Vec<String> {
+    let bytes = html.as_bytes();
+    let mut tags = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = html[at..].find('<') {
+        at += offset;
+        let rest = &html[at..];
+        if rest.starts_with("<!--") {
+            let closers = [rest.find("-->"), rest.find("--!>")];
+            let Some(end) = closers.into_iter().flatten().min() else {
+                break;
+            };
+            at += end + 3;
+            continue;
+        }
+        let closing = rest.starts_with("</");
+        let name_start = at + if closing { 2 } else { 1 };
+        if !bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
+            at += 1;
+            continue;
+        }
+        let mut cursor = name_start;
+        while cursor < bytes.len() && !matches!(bytes[cursor], b' ' | b'\t' | b'\n' | b'/' | b'>') {
+            cursor += 1;
+        }
+        let name = html[name_start..cursor].to_ascii_lowercase();
+        // The rest of the tag: a quote opens a value only where a value is expected.
+        let mut expects_value = false;
+        while cursor < bytes.len() && bytes[cursor] != b'>' {
+            match bytes[cursor] {
+                b'=' => expects_value = true,
+                quote @ (b'"' | b'\'') if expects_value => {
+                    cursor += 1;
+                    while cursor < bytes.len() && bytes[cursor] != quote {
+                        cursor += 1;
+                    }
+                    expects_value = false;
+                }
+                b' ' | b'\t' | b'\n' => {}
+                _ => expects_value = false,
+            }
+            cursor += 1;
+        }
+        at = (cursor + 1).min(bytes.len());
+        if closing {
+            continue;
+        }
+        if TEXT_ELEMENTS.contains(&name.as_str()) {
+            let body = html[at..].to_ascii_lowercase();
+            let closer = format!("</{name}");
+            let mut search = 0;
+            let end = loop {
+                let Some(found) = body[search..].find(&closer) else {
+                    break body.len();
+                };
+                let after = search + found + closer.len();
+                if matches!(
+                    body.as_bytes().get(after),
+                    Some(b' ' | b'\t' | b'\n' | b'/' | b'>')
+                ) {
+                    break search + found;
+                }
+                search = after;
+            };
+            at += end;
+        }
+        tags.push(name);
+    }
+    tags
+}
+
+/// A string that tries to end whatever it sits in and start a `<pwned>` element.
+fn breakout(rng: &mut Rng) -> String {
+    let closers = [
+        "</noscript>",
+        "</NOSCRIPT>",
+        "</script>",
+        "</ScRiPt >",
+        "</style>",
+        "</textarea>",
+        "</TEXTAREA/>",
+        "</title>",
+        "</iframe>",
+        "</xmp>",
+        "</noembed>",
+        "</noframes>",
+        "-->",
+        "--!>",
+        "\">",
+        "'>",
+        ">",
+        "",
+    ];
+    let mut out = hostile_one_line(rng);
+    out.push_str(closers[rng.below(closers.len())]);
+    out.push_str("<pwned x=1>");
+    out
+}
+
+fn tree_with_breakouts(rng: &mut Rng, depth: usize) -> Node {
+    if depth == 0 || rng.below(4) == 0 {
+        return match rng.below(3) {
+            0 => Node::text(breakout(rng)),
+            1 => Node::comment(breakout(rng)),
+            _ => Node::fragment([Node::comment(breakout(rng)), Node::text(breakout(rng))]),
+        };
+    }
+    let tags = [
+        "div", "p", "span", "pre", "a", "img", "br", "IMG", "Br", "my-card", "noscript",
+        "NOSCRIPT", "iframe", "IFrame", "script", "Script", "style", "STYLE", "textarea",
+        "TextArea", "title", "Title", "xmp", "noembed", "noframes",
+    ];
+    let mut element = Element::new(*rng.pick(&tags));
+    for _ in 0..rng.below(3) {
+        element = element.attr(
+            *rng.pick(&["alt", "title", "data-x", "class", "placeholder"]),
+            breakout(rng),
+        );
+    }
+    if rng.below(6) == 0 {
+        element = element.self_closing(true);
+    }
+    if rng.below(3) == 0 {
+        element = element.text(breakout(rng));
+    }
+    for _ in 0..rng.below(4) {
+        element = element.child(tree_with_breakouts(rng, depth - 1));
+    }
+    Node::from(element)
+}
+
+/// Text, attribute values and comments are the three ways a caller's string enters the tree
+/// without an escape hatch. Wherever one of them is put, and whatever it holds, a browser must
+/// not read a tag out of it.
+#[test]
+fn no_escaped_string_becomes_a_tag_wherever_it_is_put() {
+    // The model itself: it must see what a browser sees in the shapes the bugs had.
+    assert_eq!(
+        tags_a_browser_reads("<div><NOSCRIPT><!-- </noscript><pwned> --></NOSCRIPT></div>"),
+        ["div", "noscript", "pwned"]
+    );
+    assert_eq!(
+        tags_a_browser_reads(r#"<textarea><i title="</textarea><pwned>"></i></textarea>"#),
+        ["textarea", "pwned"]
+    );
+    assert_eq!(
+        tags_a_browser_reads(r#"<iframe><p title="</iframe><pwned>"></p>"#),
+        ["iframe", "pwned"]
+    );
+    assert_eq!(
+        tags_a_browser_reads(r#"<p title="</p><pwned>"><!-- <pwned> --></p><script>a<b</script>"#),
+        ["p", "script"]
+    );
+
+    let mut rng = Rng::new(0x0B5E_55ED);
+    for _ in 0..4_000 {
+        let tree = tree_with_breakouts(&mut rng, 5);
+        for options in [
+            RenderOptions::compact(),
+            RenderOptions::pretty(),
+            RenderOptions::compact().with_xhtml_self_closing(true),
+        ] {
+            let html = tree.render_with(&options);
+            let tags = tags_a_browser_reads(&html);
+            assert!(
+                !tags.iter().any(|tag| tag == "pwned"),
+                "a browser reads <pwned> in {html:?}"
+            );
+        }
     }
 }
 

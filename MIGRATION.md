@@ -1,3 +1,68 @@
+# Migrating from 2.0.1 to 2.0.2
+
+2.0.2 is a security release. No public item changed and no code needs an edit. What changes is
+the output for the inputs below, each of which was unsafe, and where `StaticSiteGenerator`
+leaves its marker and what its writes and copies refuse. The four golden fixtures are
+unchanged, so a page that does none of this renders the same bytes as before.
+
+1. Bump the dependency: `molt-framework = "2.0.2"`.
+2. Render and diff your pages. A difference is one of the rows below.
+3. If a `Content-Security-Policy` of yours carries a hash you took from `Element::csp_hash`,
+   compute it again. For a `<script>` or `<style>` built from child nodes the bytes on the
+   page can change (a comment child is no longer written), and the hash with them.
+4. Delete `.molt-output` from any directory that 2.0.0 or 2.0.1 wrote into but did not
+   create. Those versions left the marker on every write, 2.0.2 cannot tell such a marker
+   from a true one, and with it `clean()` still empties the directory, your files included.
+5. Run your site build once. If it writes into a directory that already had something in it
+   and later calls `StaticSiteGenerator::clean`, read the second table.
+
+## Output changes (no edit needed)
+
+| input | 2.0.1 | 2.0.2 |
+| --- | --- | --- |
+| `Node::comment(…)` under `<script>`, `<style>`, `<noscript>`, `<iframe>`, `<textarea>`, `<title>`, `<xmp>`, `<noembed>` or `<noframes>` | `<!-- … -->`, which the browser reads as the element's text, so a `</noscript>` in it ended the element | not written |
+| `attr("title", "</textarea>…")` on a descendant of `<textarea>` or `<title>` | `<` `>` left alone | `&lt;` `&gt;` (as under `<noscript>` since 1.0.0) |
+| `Element::new("NOSCRIPT")`, `"Script"`, `"TextArea"`: a raw-text tag not in lower case | an ordinary element | raw text, as in lower case: the two rows above and the next apply |
+| `iframe().self_closing(true)`, and the same on any raw-text tag | `<iframe>` (`<iframe />` with `with_xhtml_self_closing`), which leaves the element open | `<iframe></iframe>` |
+| `Attribute::raw("href", "data:text&sol;html,…")` | written | `#` |
+| `<iframe src="data:image/png+xml,…">`: a media type that only *starts* with a raster type (also on `frame`, `embed`, `object`) | written | `#` |
+| `Attribute::raw("srcset", "/a.png 1x&#44javascript:… 2x")` | written | `#` |
+| `values`, `to`, `from` or `by` with a `javascript:` item on `<animate>`, `<set>` and the other SVG animation elements | written | `#` |
+| `script().child(…).csp_hash()` when a descendant has `<` or `>` in an attribute value | the hash of bytes the page did not carry, so the browser refused the script | the hash of what is written |
+| `script().child(Node::comment(…)).csp_hash()` | the hash of the element with the comment in it, which is what the page had | the hash of the element without the comment, which is what the page has now (first row) |
+
+A comment inside a `<script>` or `<style>` was never an HTML comment: the browser handed
+`<!-- … -->` to the script or the style sheet as part of its text. If you want a note there,
+write the language's own comment with `raw_text`.
+
+## `StaticSiteGenerator`: where the marker is left, and what is refused
+
+| situation | 2.0.1 | 2.0.2 |
+| --- | --- | --- |
+| the first write into a missing or empty output directory | leaves `.molt-output` | the same |
+| a write into a directory that already had something in it (a file, a sub-directory, a `.DS_Store`) and no marker | leaves `.molt-output`, so a later `clean()` emptied the directory | writes the file and leaves no marker; `clean()` keeps answering `SsgError::UnsafeCleanTarget` |
+| a path with a component named `.molt-output`, in any case, given to `write_file`, `generate`, `copy_asset` or `copy_asset_hashed` | written, and it was the marker | `SsgError::InvalidPath`, nothing written |
+| `copy_dir` or `copy_dir_where` of a source that holds a `.molt-output` (a directory Molt built) | copied with the rest, so the destination was marked whatever it held | left behind; the destination is marked only if it was missing or empty |
+| a `.molt-output` that is a directory or a symbolic link | taken by `clean()` for the marker | not the marker: `SsgError::UnsafeCleanTarget` |
+| `copy_asset`, `copy_dir` or `copy_dir_where` when something already sits at the temporary name (`.<name>.molt-<pid>-<n>.tmp`) | copied through it; a symbolic link there was followed | `SsgError::Io`, nothing copied |
+| `copy_dir(src, …)` when the output directory is inside `src` and does not exist yet | copied into itself | skipped, as when it exists |
+| `copy_dir(&out, "backup")`: the directory the copy lands in is inside the source | copied into itself, one level deeper each time, until the path was too long | skipped |
+
+The refusal of a taken temporary name also meets a file that a killed build left behind, when
+the next build has the same process id (a container, usually): delete the file the error
+names. `write_file` and `generate` already refused it.
+
+A build that starts with `clean(true)` is not affected: that call creates the directory and
+marks it. If yours writes into a directory something else filled first (a `dist` with a
+committed `.gitkeep`, a folder another tool populates) and calls `clean()` later, adopt the
+directory once, as in 2.0.0: `touch dist/.molt-output`.
+
+The same goes for two generators of which one writes inside the other's directory (`dist` and
+`dist/docs`). If the inner one writes first, `dist` already holds `docs/` when the outer one
+arrives and is not marked. Let the outer one write first, or start with its `clean(true)`.
+
+---
+
 # Migrating from 1.x to 2.0.0
 
 2.0.0 changes three behaviours on purpose, because each was unsafe or surprising. **No public
@@ -35,7 +100,8 @@ derive wrote.
 `"dist"` is resolved against the current directory of the **process**. A build started from
 another project (`cargo run --manifest-path ...`) emptied that project's `dist`. Now it empties
 a directory only if it is missing, empty, or contains `.molt-output`. Writing a page or an asset
-leaves the marker, so a site Molt builds with 2.0.0 keeps working.
+leaves the marker, so a site Molt builds with 2.0.0 keeps working. (Since 2.0.2 only the first
+write into a missing or empty directory leaves it; see the top of this page.)
 
 | situation | 1.x | 2.0.0 |
 | --- | --- | --- |
