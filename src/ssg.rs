@@ -104,10 +104,12 @@ type Result<T> = std::result::Result<T, SsgError>;
 ///
 /// [`StaticSiteGenerator::clean`] deletes a directory only if it is missing, empty, or holds
 /// this file, so a relative output path that happens to name someone else's directory (the
-/// process may run from another project) is refused instead of emptied. Writing a page or
-/// an asset creates it. To let `clean` empty a directory Molt did not create, create the file
-/// yourself. It is an ordinary dotfile and is uploaded with the rest of the site; its
-/// contents are one line of text.
+/// process may run from another project) is refused instead of emptied. The first page or
+/// asset written into a directory that was missing or empty creates it. A directory that
+/// already had files is written into but never marked, because the marker would then say
+/// that Molt made what it did not. To let `clean` empty a directory Molt did not create,
+/// create the file yourself. It is an ordinary dotfile and is uploaded with the rest of the
+/// site; its contents are one line of text.
 ///
 /// # Examples
 /// ```
@@ -164,7 +166,8 @@ impl StaticSiteGenerator {
     /// temporary file that is then renamed. The bytes match [`Document::render_with`].
     ///
     /// # Errors
-    /// Returns an error if the path escapes the output directory, or if the write fails.
+    /// Returns an error if the path escapes the output directory or names [`OUTPUT_MARKER`],
+    /// or if the write fails.
     pub fn generate(&self, document: &Document, path: &str, options: &RenderOptions) -> Result<()> {
         self.write_atomic(path, |file| {
             let mut buffered = io::BufWriter::new(file);
@@ -228,21 +231,30 @@ impl StaticSiteGenerator {
     /// Copies a file into the output directory, replacing any existing destination.
     ///
     /// # Errors
-    /// Returns an error if the destination is unsafe or the copy fails.
+    /// Returns an error if the destination is unsafe (it escapes the output directory, passes
+    /// through a symbolic link or names [`OUTPUT_MARKER`]), if something already sits at the
+    /// name of the temporary file, or if the copy fails.
     pub fn copy_asset(&self, from: impl AsRef<Path>, to: &str) -> Result<()> {
-        let destination = self.resolve(to)?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(io_error(parent))?;
-        }
-        self.mark_output()?;
+        let from = from.as_ref();
+        let destination = self.prepare(to)?;
         // Copy beside the destination and rename over it, so a failed copy leaves the old
         // file in place instead of the delete-then-copy gap this used to have.
         let temporary = temporary_path(&destination);
-        if let Err(error) = fs::copy(from.as_ref(), &temporary) {
+        // `fs::copy` opens its destination, so it follows a link left at that name and writes
+        // through it. `write_atomic` cannot: `create_new` refuses a name that exists. Here
+        // the name is checked instead of claimed, because `fs::copy` clones the file only
+        // onto a name that does not exist, and a clone costs the same for 4 KiB and for
+        // 200 MiB. Like the link check in `resolve`, this is not atomic with the write.
+        if fs::symlink_metadata(&temporary).is_ok() {
+            return Err(io_error(&temporary)(io::ErrorKind::AlreadyExists.into()));
+        }
+        if let Err(error) = fs::copy(from, &temporary) {
+            // Whatever part of the copy was made is not the asset; the error is the copy's.
             let _ = fs::remove_file(&temporary);
-            return Err(io_error(from.as_ref())(error));
+            return Err(io_error(from)(error));
         }
         if let Err(error) = fs::rename(&temporary, &destination) {
+            // As above: the temporary file is not the asset, and the error is the rename's.
             let _ = fs::remove_file(&temporary);
             return Err(io_error(&destination)(error));
         }
@@ -257,9 +269,11 @@ impl StaticSiteGenerator {
     ///
     /// Symbolic links in `from` are **not followed**: a link to a file or a directory is
     /// skipped, because what it points at may lie outside the tree you meant to publish. The
-    /// output directory is skipped too if it sits inside `from`, so copying `.` cannot copy
-    /// the site into itself. Use [`copy_dir_where`](Self::copy_dir_where) to leave out names
-    /// such as `.DS_Store`.
+    /// output directory is skipped too if it sits inside `from`, and so is the directory the
+    /// copy lands in, so copying `.` cannot copy the site into itself. An [`OUTPUT_MARKER`]
+    /// in `from` stays there: it speaks for the directory it is in, not for the one it would
+    /// be copied to. Use [`copy_dir_where`](Self::copy_dir_where) to leave out names such as
+    /// `.DS_Store`.
     ///
     /// # Errors
     /// Returns an error if `from` cannot be read, if `to` is unsafe (see
@@ -326,7 +340,14 @@ impl StaticSiteGenerator {
         if !prefix.is_empty() {
             self.resolve(prefix)?;
         }
-        let output = fs::canonicalize(&self.output_directory).ok();
+        // The two directories the walk must not enter: the output directory and, when `to`
+        // names one below it, the directory the copy lands in. Either can lie inside the
+        // source. Each is `None` while it does not exist: the first file copied creates it.
+        let landing = (!prefix.is_empty()).then(|| self.output_directory.join(prefix));
+        let mut output = fs::canonicalize(&self.output_directory).ok();
+        let mut destination = landing
+            .as_deref()
+            .and_then(|path| fs::canonicalize(path).ok());
 
         let mut copied = 0;
         // An explicit stack, like the tree walkers: the depth of a directory is not ours to
@@ -336,7 +357,9 @@ impl StaticSiteGenerator {
             for entry in fs::read_dir(&directory).map_err(io_error(&directory))? {
                 let entry = entry.map_err(io_error(&directory))?;
                 let name = entry.file_name();
-                if !keep(&name) {
+                // The source's marker says the source is Molt's. Copied, it would say so of
+                // the destination, which `prepare` marks itself when that is true.
+                if names_the_marker(&name) || !keep(&name) {
                     continue;
                 }
                 let path = entry.path();
@@ -354,7 +377,18 @@ impl StaticSiteGenerator {
                 // `file_type` does not follow links, which is what makes skipping them safe.
                 let kind = entry.file_type().map_err(io_error(&path))?;
                 if kind.is_dir() {
-                    if output.is_some() && fs::canonicalize(&path).ok() == output {
+                    // Asked again until each answers: a directory listed here exists, so if
+                    // it is one of the two, this is when its canonical path can be had.
+                    if output.is_none() {
+                        output = fs::canonicalize(&self.output_directory).ok();
+                    }
+                    if destination.is_none() {
+                        destination = landing
+                            .as_deref()
+                            .and_then(|path| fs::canonicalize(path).ok());
+                    }
+                    let canonical = fs::canonicalize(&path).ok();
+                    if canonical.is_some() && (canonical == output || canonical == destination) {
                         continue;
                     }
                     pending.push((path, target));
@@ -452,10 +486,11 @@ impl StaticSiteGenerator {
     /// Removes the output directory, optionally recreating it empty.
     ///
     /// Only a directory Molt can show is its own is emptied: one that does not exist, is
-    /// empty, or holds the [`OUTPUT_MARKER`] file that writing a page or an asset leaves
-    /// there. A relative path such as `"dist"` is resolved against the **current directory of
-    /// the process**, so the same code run from another project would otherwise empty that
-    /// project's `dist`.
+    /// empty, or holds the [`OUTPUT_MARKER`] file that the first write into a missing or
+    /// empty directory leaves there. A relative path such as `"dist"` is resolved against the
+    /// **current directory of the process**, so the same code run from another project would
+    /// otherwise empty that project's `dist`. A directory that had files before Molt wrote
+    /// into it is not marked by those writes, and stays refused.
     ///
     /// # Errors
     /// Returns an error if the output directory is unsafe to delete — empty, a filesystem
@@ -522,7 +557,8 @@ impl StaticSiteGenerator {
     /// then renamed, so a reader never sees a half-written page.
     ///
     /// # Errors
-    /// Returns an error if the path escapes the output directory or the write fails.
+    /// Returns an error if the path escapes the output directory or names [`OUTPUT_MARKER`],
+    /// or if the write fails.
     pub fn write_file(&self, content: &str, path: &str) -> Result<()> {
         self.write_atomic(path, |file| file.write_all(content.as_bytes()))
     }
@@ -536,11 +572,7 @@ impl StaticSiteGenerator {
         path: &str,
         write_contents: impl FnOnce(&mut fs::File) -> io::Result<()>,
     ) -> Result<()> {
-        let destination = self.resolve(path)?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(io_error(parent))?;
-        }
-        self.mark_output()?;
+        let destination = self.prepare(path)?;
 
         let temporary = temporary_path(&destination);
         // `create_new` refuses an existing path, symlinks included, so the temporary file
@@ -561,13 +593,31 @@ impl StaticSiteGenerator {
         Ok(())
     }
 
+    /// Resolves `path`, leaves the marker if the output directory was missing or empty, and
+    /// makes the directory `path` goes into. Every write starts here.
+    fn prepare(&self, path: &str) -> Result<PathBuf> {
+        let destination = self.resolve(path)?;
+        // Asked, and answered with the marker, before anything else is created. Once the
+        // parent directories exist the output directory is never empty again; and if making
+        // them fails half-way, what was made is Molt's and must already be marked as such.
+        if is_missing_or_empty(&self.output_directory) {
+            fs::create_dir_all(&self.output_directory).map_err(io_error(&self.output_directory))?;
+            self.mark_output()?;
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(io_error(parent))?;
+        }
+        Ok(destination)
+    }
+
     /// Joins `path` onto the output directory, rejecting anything that escapes it.
     ///
     /// Only plain names are accepted: `..`, a root and a Windows drive prefix (`C:foo`
     /// replaces the base on `join`) are refused, and so is a path with no file name
     /// (`""`, `"."`, `"a/"`), which would name the output directory itself. A component
     /// that already exists as a symlink is refused too, because writing through it lands
-    /// wherever the link points.
+    /// wherever the link points. So is a component that names [`OUTPUT_MARKER`]: the marker
+    /// is what `clean()` believes, and no caller's path may make it.
     ///
     /// The symlink check is not atomic with the write: someone who can create links inside
     /// the output directory *while it is being generated* can still race it.
@@ -583,6 +633,9 @@ impl StaticSiteGenerator {
         let mut names = 0;
         for component in candidate.components() {
             match component {
+                Component::Normal(name) if names_the_marker(name) => {
+                    return reject("names the output marker, which only Molt leaves");
+                }
                 Component::Normal(_) => names += 1,
                 Component::CurDir => {}
                 _ => return reject("escapes the output directory"),
@@ -604,6 +657,60 @@ impl StaticSiteGenerator {
         }
         Ok(resolved)
     }
+}
+
+/// Whether everything `directory` holds after a write will be Molt's: it does not exist, or
+/// it has nothing in it. Only then is [`OUTPUT_MARKER`] true, and only then is it written.
+///
+/// A directory that has the marker already answers `false` like any other with contents,
+/// which is right: there is nothing to add. An unreadable one answers `false` too.
+fn is_missing_or_empty(directory: &Path) -> bool {
+    // An empty path is the working directory to every call that joins a name onto it, but
+    // `read_dir("")` reports it as missing.
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    // Every write after the first finds the marker, and one `lstat` then answers without
+    // listing the directory.
+    if directory.join(OUTPUT_MARKER).symlink_metadata().is_ok() {
+        return false;
+    }
+    match fs::read_dir(directory) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether a path component is [`OUTPUT_MARKER`] to some filesystem a site is built on.
+///
+/// The marker is what `clean()` believes, so no write may be told to make it. The name that
+/// reaches the disk is the filesystem's to decide, which is why this is wider than equality:
+/// APFS and NTFS ignore case, HFS+ also ignores a handful of invisible characters, and
+/// Windows drops trailing dots and spaces and reads `name:stream` as a stream of `name`.
+/// Refusing a name nobody gives a page costs nothing; missing one costs a directory.
+fn names_the_marker(component: &OsStr) -> bool {
+    let name = component.to_string_lossy();
+    let mut rest = name
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !is_ignored_in_a_name(*c));
+    OUTPUT_MARKER.chars().all(|expected| {
+        rest.next()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&expected))
+    }) && rest.all(|c| matches!(c, '.' | ' '))
+}
+
+/// The characters HFS+ leaves out when it compares two names: the zero-width and directional
+/// marks, and the byte-order mark.
+fn is_ignored_in_a_name(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}'
+    )
 }
 
 /// 64-bit FNV-1a. Names content for a cache; it is not a security hash.
@@ -692,7 +799,13 @@ fn guard_ownership(path: &Path) -> Result<()> {
     if metadata.file_type().is_symlink() {
         return reject("the output directory is a symbolic link");
     }
-    if !metadata.is_dir() || path.join(OUTPUT_MARKER).symlink_metadata().is_ok() {
+    // The marker is the file `mark_output` leaves. A directory or a link of that name is
+    // something else, and proves nothing.
+    let marked = path
+        .join(OUTPUT_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|marker| marker.is_file());
+    if !metadata.is_dir() || marked {
         return Ok(());
     }
     let is_empty = fs::read_dir(path).map_err(io_error(path))?.next().is_none();
@@ -1156,6 +1269,391 @@ mod tests {
             "old"
         );
         assert!(only_files_named(&dir.0.join("out"), &["style.css"]));
+    }
+
+    /// Calls `plant` with each of the next 2,000 names a write of `file_name` into `out` can
+    /// take as its temporary file, `.<file_name>.molt-<pid>-<counter>.tmp`. Tests running
+    /// beside the caller draw from the same counter, hence the range: the whole test binary
+    /// takes fewer than a hundred.
+    fn at_the_next_temporary_names(out: &Path, file_name: &str, plant: impl Fn(&Path)) {
+        let taken = temporary_path(&out.join(file_name));
+        let taken = taken.to_string_lossy();
+        let next: u64 = taken
+            .rsplit('-')
+            .next()
+            .and_then(|tail| tail.strip_suffix(".tmp"))
+            .and_then(|number| number.parse().ok())
+            .expect("the name ends in the counter");
+        for counter in next + 1..=next + 2_000 {
+            let name = format!(".{file_name}.molt-{}-{counter}.tmp", std::process::id());
+            plant(&out.join(name));
+        }
+    }
+
+    /// A hard link at the temporary name is the same trap as a symbolic one, and to `lstat`
+    /// it is an ordinary file. Whatever sits at the name is refused, never written into: a
+    /// file a killed build left there included.
+    #[test]
+    fn copy_asset_does_not_write_into_a_file_left_at_its_temporary_name() {
+        let dir = TempDir::new("asset-planted-file");
+        let out = dir.0.join("out");
+        fs::create_dir_all(&out).expect("created");
+        let victim = dir.0.join("victim.txt");
+        fs::write(&victim, "precious").expect("written");
+        let source = dir.0.join("asset.css");
+        fs::write(&source, "body{}").expect("written");
+        at_the_next_temporary_names(&out, "asset.css", |name| {
+            fs::hard_link(&victim, name).expect("linked");
+        });
+
+        let result = StaticSiteGenerator::new(&out).copy_asset(&source, "asset.css");
+
+        assert_eq!(fs::read_to_string(&victim).expect("kept"), "precious");
+        assert!(!out.join("asset.css").exists(), "nothing was copied");
+        match result {
+            Err(SsgError::Io { path, source }) => {
+                assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+                assert!(path.to_string_lossy().ends_with(".tmp"), "{path:?}");
+            }
+            other => panic!("refused, naming the file in the way: {other:?}"),
+        }
+    }
+
+    /// A page meets the same refusal from `create_new`, and the error names the file in the
+    /// way, which is what tells someone to delete the one a killed build left.
+    #[test]
+    fn write_file_does_not_write_into_a_file_left_at_its_temporary_name() {
+        let dir = TempDir::new("page-planted-file");
+        let out = dir.0.join("out");
+        fs::create_dir_all(&out).expect("created");
+        let victim = dir.0.join("victim.txt");
+        fs::write(&victim, "precious").expect("written");
+        at_the_next_temporary_names(&out, "page.html", |name| {
+            fs::hard_link(&victim, name).expect("linked");
+        });
+
+        let result = StaticSiteGenerator::new(&out).write_file("<p>x</p>", "page.html");
+
+        assert_eq!(fs::read_to_string(&victim).expect("kept"), "precious");
+        assert!(!out.join("page.html").exists(), "nothing was written");
+        match result {
+            Err(SsgError::Io { path, source }) => {
+                assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+                assert!(path.to_string_lossy().ends_with(".tmp"), "{path:?}");
+            }
+            other => panic!("refused, naming the file in the way: {other:?}"),
+        }
+    }
+
+    /// `write_file` makes its temporary file with `create_new`, which refuses a name that
+    /// exists. `fs::copy` opens its destination instead, and follows a link left there: the
+    /// file the link names was overwritten and the link then renamed onto the asset.
+    #[cfg(unix)]
+    #[test]
+    fn copy_asset_does_not_write_through_a_link_left_at_its_temporary_name() {
+        let dir = TempDir::new("asset-planted-link");
+        let out = dir.0.join("out");
+        fs::create_dir_all(&out).expect("created");
+        let victim = dir.0.join("victim.txt");
+        fs::write(&victim, "precious").expect("written");
+        let source = dir.0.join("asset.css");
+        fs::write(&source, "body{}").expect("written");
+
+        at_the_next_temporary_names(&out, "asset.css", |name| {
+            std::os::unix::fs::symlink(&victim, name).expect("linked");
+        });
+
+        let result = StaticSiteGenerator::new(&out).copy_asset(&source, "asset.css");
+
+        assert_eq!(fs::read_to_string(&victim).expect("kept"), "precious");
+        assert!(
+            !out.join("asset.css").is_symlink(),
+            "the asset must not become the link"
+        );
+        assert!(
+            matches!(result, Err(SsgError::Io { .. })),
+            "refused, as `write_file` refuses it: {result:?}"
+        );
+    }
+
+    /// The marker is the proof `clean` asks for, so a write may leave it only where it is
+    /// true. It used to be left by any write, which made a directory of someone else's files
+    /// Molt's to empty.
+    #[test]
+    fn writing_into_a_directory_that_already_had_files_does_not_mark_it() {
+        let dir = TempDir::new("marker-foreign");
+        let foreign = dir.0.join("other-project/docs");
+        fs::create_dir_all(&foreign).expect("created");
+        fs::write(foreign.join("handbook.md"), "mine").expect("written");
+        let source = dir.0.join("s.css");
+        fs::write(&source, "b").expect("written");
+
+        let site = StaticSiteGenerator::new(&foreign);
+        site.write_file("a", "a.html").expect("written");
+        site.write_file("b", "nested/b.html").expect("written");
+        site.copy_asset(&source, "s.css").expect("copied");
+        site.generate(&page("c"), "c.html", &RenderOptions::compact())
+            .expect("generated");
+
+        assert!(
+            !foreign.join(OUTPUT_MARKER).exists(),
+            "a write must not claim a directory that had files"
+        );
+        let error = site.clean(true).expect_err("still not Molt's to empty");
+        assert!(
+            matches!(error, SsgError::UnsafeCleanTarget { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(foreign.join("handbook.md")).expect("kept"),
+            "mine"
+        );
+    }
+
+    /// Read-only, like the tests of the other guards: `""` joins as the working directory,
+    /// which has files in it, so no write may mark it.
+    #[test]
+    fn only_a_missing_or_an_empty_directory_is_unclaimed() {
+        let dir = TempDir::new("unclaimed");
+        assert!(is_missing_or_empty(&dir.0), "empty");
+        assert!(is_missing_or_empty(&dir.0.join("missing")));
+        // Anything in it counts, a directory with nothing in it included: Molt cannot tell
+        // whose it is, and does not go looking.
+        fs::create_dir_all(dir.0.join("holds-a-directory/assets")).expect("created");
+        assert!(!is_missing_or_empty(&dir.0.join("holds-a-directory")));
+        fs::write(dir.0.join("a.txt"), "a").expect("written");
+        assert!(!is_missing_or_empty(&dir.0), "has a file");
+        assert!(!is_missing_or_empty(Path::new("")), "the working directory");
+        assert!(
+            !is_missing_or_empty(&dir.0.join("a.txt")),
+            "not a directory"
+        );
+    }
+
+    /// The question is asked before the parent directories are made: after that the output
+    /// directory is never empty, and no first write would mark it.
+    /// The marker is what `clean()` believes, so no write may be told to make it. Every writer
+    /// takes a path, and a path can name the marker: as the file, as a directory on the way,
+    /// and in another case on a filesystem that ignores case.
+    #[test]
+    fn no_write_can_be_told_to_make_the_marker() {
+        let dir = TempDir::new("marker-as-a-path");
+        let foreign = dir.0.join("docs");
+        fs::create_dir_all(&foreign).expect("created");
+        fs::write(foreign.join("handbook.md"), "mine").expect("written");
+        let source = dir.0.join("s.css");
+        fs::write(&source, "b").expect("written");
+        let site = StaticSiteGenerator::new(&foreign);
+
+        for path in [
+            ".molt-output",
+            "./.molt-output",
+            ".molt-output/index.html",
+            ".MOLT-OUTPUT",
+            ".Molt-Output/x.html",
+            "blog/.molt-output",
+            "blog/.molt-output/index.html",
+        ] {
+            let written = site.write_file("x", path);
+            assert!(
+                matches!(written, Err(SsgError::InvalidPath { .. })),
+                "write_file {path:?}: {written:?}"
+            );
+            let copied = site.copy_asset(&source, path);
+            assert!(
+                matches!(copied, Err(SsgError::InvalidPath { .. })),
+                "copy_asset {path:?}: {copied:?}"
+            );
+            let generated = site.generate(&page("c"), path, &RenderOptions::compact());
+            assert!(
+                matches!(generated, Err(SsgError::InvalidPath { .. })),
+                "generate {path:?}: {generated:?}"
+            );
+        }
+        let hashed = site.copy_asset_hashed(&source, ".molt-output");
+        assert!(
+            matches!(hashed, Err(SsgError::InvalidPath { .. })),
+            "{hashed:?}"
+        );
+
+        let left: Vec<_> = fs::read_dir(&foreign)
+            .expect("listed")
+            .map(|entry| entry.expect("read").file_name())
+            .collect();
+        assert_eq!(left, ["handbook.md"], "a refused path creates nothing");
+        let error = site.clean(true).expect_err("still not Molt's to empty");
+        assert!(
+            matches!(error, SsgError::UnsafeCleanTarget { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(foreign.join("handbook.md")).expect("kept"),
+            "mine"
+        );
+    }
+
+    /// The name that reaches the disk is the filesystem's to decide, so the marker is
+    /// recognised under every spelling some filesystem folds into it.
+    #[test]
+    fn the_marker_is_recognised_however_a_filesystem_would_fold_its_name() {
+        for name in [
+            ".molt-output",
+            ".MOLT-OUTPUT",
+            ".Molt-Output",
+            ".molt-output.",
+            ".molt-output ",
+            ".molt-output. .",
+            ".molt-output::$DATA",
+            ".molt-output:x",
+            ".molt-out\u{200D}put",
+            "\u{FEFF}.molt-output",
+        ] {
+            assert!(names_the_marker(OsStr::new(name)), "{name:?}");
+        }
+        for name in [
+            "molt-output",
+            ".molt-output.html",
+            ".molt-outputs",
+            ".molt-output-2",
+            ".molt",
+            "a.molt-output",
+            "index.html",
+            "",
+        ] {
+            assert!(!names_the_marker(OsStr::new(name)), "{name:?}");
+        }
+    }
+
+    /// A marker that is not a file is not the one Molt leaves, and proves nothing.
+    #[test]
+    fn a_marker_that_is_not_a_file_does_not_hand_a_directory_over() {
+        let dir = TempDir::new("marker-not-a-file");
+        fs::write(dir.0.join("handbook.md"), "mine").expect("written");
+        fs::create_dir_all(dir.0.join(OUTPUT_MARKER)).expect("created");
+
+        let error = guard_ownership(&dir.0).expect_err("a directory of that name is not it");
+
+        assert!(
+            matches!(error, SsgError::UnsafeCleanTarget { .. }),
+            "{error}"
+        );
+    }
+
+    /// A directory Molt built has the marker in it. Copied with the rest into a directory
+    /// that had files, it would say of the second directory what is true of the first.
+    #[test]
+    fn copy_dir_leaves_the_marker_of_its_source_behind() {
+        let dir = TempDir::new("marker-copied");
+        let build = dir.0.join("build");
+        let generator = StaticSiteGenerator::new(&build);
+        generator.write_file("hi", "index.html").expect("written");
+        generator.write_file("hi", "blog/a.html").expect("written");
+        // A second output directory inside the first has a marker of its own.
+        StaticSiteGenerator::new(build.join("docs"))
+            .write_file("d", "index.html")
+            .expect("written");
+        assert!(build.join(OUTPUT_MARKER).is_file());
+        assert!(build.join("docs").join(OUTPUT_MARKER).is_file());
+        let webroot = dir.0.join("webroot");
+        fs::create_dir_all(&webroot).expect("created");
+        fs::write(webroot.join("uploads.db"), "mine").expect("written");
+        let deploy = StaticSiteGenerator::new(&webroot);
+
+        let copied = deploy.copy_dir(&build, "").expect("copied");
+
+        assert_eq!(copied, 3, "the three pages, and neither marker");
+        assert!(webroot.join("docs/index.html").is_file());
+        assert!(!webroot.join(OUTPUT_MARKER).exists());
+        assert!(!webroot.join("docs").join(OUTPUT_MARKER).exists());
+        let error = deploy.clean(true).expect_err("still not Molt's to empty");
+        assert!(
+            matches!(error, SsgError::UnsafeCleanTarget { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(webroot.join("uploads.db")).expect("kept"),
+            "mine"
+        );
+    }
+
+    /// The directory a copy lands in can lie inside its source: `copy_dir(&out, "backup")`.
+    /// Walked like any other, it is copied into itself, one level deeper each time, until the
+    /// path is too long.
+    #[test]
+    fn copy_dir_does_not_copy_its_destination_into_itself() {
+        let dir = TempDir::new("copy-into-own-source");
+        let out = dir.0.join("out");
+        let site = StaticSiteGenerator::new(&out);
+        site.write_file("a", "a.html").expect("written");
+        site.write_file("b", "sub/b.html").expect("written");
+        // There already, as on the second run of a backup, so the walk is certain to list it.
+        site.write_file("old", "backup/old.html").expect("written");
+
+        let copied = site.copy_dir(&out, "backup").expect("copied");
+
+        assert_eq!(copied, 2, "the two pages, and nothing out of the backup");
+        assert!(out.join("backup/sub/b.html").is_file());
+        assert!(!out.join("backup/backup").exists());
+    }
+
+    /// A first write can fail after it has made part of the path. The marker is already
+    /// there by then, or the directory could never be marked: it is no longer empty.
+    #[test]
+    fn a_first_write_that_fails_still_leaves_the_directory_marked() {
+        let dir = TempDir::new("marker-failed-first-write");
+        let out = dir.0.join("out");
+        let site = StaticSiteGenerator::new(&out);
+        // A name of 300 bytes is more than the 255 a filesystem takes, so the directories
+        // above it are made and this one is not.
+        let too_long = format!("a/{}/c.html", "n".repeat(300));
+
+        let result = site.write_file("x", &too_long);
+
+        assert!(matches!(result, Err(SsgError::Io { .. })), "{result:?}");
+        assert!(out.join(OUTPUT_MARKER).is_file());
+        site.write_file("x", "ok.html").expect("written");
+        site.clean(true).expect("everything in it is Molt's");
+        assert!(!out.join("ok.html").exists());
+    }
+
+    #[test]
+    fn the_first_write_marks_a_missing_or_an_empty_directory_however_deep_it_lands() {
+        let dir = TempDir::new("marker-first-write");
+        let source = dir.0.join("s.css");
+        fs::write(&source, "b").expect("written");
+
+        let missing = StaticSiteGenerator::new(dir.0.join("missing"));
+        missing
+            .copy_asset(&source, "css/deep/s.css")
+            .expect("copied");
+        assert!(dir.0.join("missing").join(OUTPUT_MARKER).is_file());
+
+        fs::create_dir_all(dir.0.join("empty")).expect("created");
+        let empty = StaticSiteGenerator::new(dir.0.join("empty"));
+        empty.write_file("a", "pages/a.html").expect("written");
+        assert!(dir.0.join("empty").join(OUTPUT_MARKER).is_file());
+        empty.write_file("b", "b.html").expect("written");
+        empty.clean(true).expect("everything in it is Molt's");
+        assert!(!dir.0.join("empty/b.html").exists());
+    }
+
+    /// The output directory is told from the tree being copied by its canonical path, and a
+    /// directory that does not exist yet has none. The first file copied created it, the walk
+    /// then found it under `build/`, and copied it into itself until the path was too long.
+    #[test]
+    fn copy_dir_does_not_copy_an_output_directory_it_creates_into_itself() {
+        let dir = TempDir::new("copy-dir-self-new");
+        let source = dir.0.join("project");
+        fs::create_dir_all(source.join("build")).expect("created");
+        fs::create_dir_all(source.join("css")).expect("created");
+        fs::write(source.join("a.txt"), "a").expect("written");
+        fs::write(source.join("css/site.css"), "b").expect("written");
+        let site = StaticSiteGenerator::new(source.join("build/dist"));
+
+        assert_eq!(site.copy_dir(&source, "").expect("copied"), 2);
+        assert!(source.join("build/dist/a.txt").is_file());
+        assert!(source.join("build/dist/css/site.css").is_file());
+        assert!(!source.join("build/dist/build").exists());
     }
 
     /// Builds `static/` with a nested file, a junk file and a hidden directory.

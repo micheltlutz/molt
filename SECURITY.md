@@ -52,21 +52,44 @@ These are vulnerabilities:
   character is omitted rather than written.
 - A class, id, style or `data-*` value that can inject an additional attribute.
 - An attribute value that ends a raw-text ancestor (`noscript`, `iframe`, `xmp`, `noembed`,
-  `noframes`, `script`, `style`, `plaintext`) early. `escape_attribute` leaves `<` and `>`
-  alone, since neither can end a quoted value, but the renderer writes them as `&lt;` and
-  `&gt;` for every attribute under one of those ancestors; the fixtures are unaffected.
-- `Node::comment` content that can terminate the comment early.
+  `noframes`, `script`, `style`, `plaintext`, and `textarea` and `title`, which the parser
+  reads as text too) early. `escape_attribute` leaves `<` and `>` alone, since neither can
+  end a quoted value, but the renderer writes them as `&lt;` and `&gt;` for every attribute
+  under one of those ancestors; the fixtures are unaffected.
+- `Node::comment` content that can terminate the comment early, or a comment that reaches
+  the output where the parser reads text. Under one of the ancestors above there are no
+  comments: `<!-- … -->` is the element's text, and a `</noscript>` in it ends the element.
+  A comment there is **not written**.
+- A raw-text element left open. HTML has no self-closing form for these tags, so one marked
+  `self_closing(true)` is written with its closing tag (`<iframe></iframe>`); left open, it
+  would take the rest of the page as its text.
+- A raw-text tag the renderer does not recognise because of how it is spelled. A browser
+  matches tag names without regard to ASCII case, and so does the raw-text set:
+  `Element::new("NOSCRIPT")` is raw text. (The void and whitespace-sensitive sets match lower
+  case only. A mismatch there changes the shape of the markup, not who controls it.)
 - A tag name that survives into the output with a space, quote, `<`, `>` or `/`. A tag
   that is not a letter followed by letters, digits, `-`, `_`, `.` or `:` is **not
   rendered, children included** — see `molt::core::tags::is_valid_tag_name`. This covers
   `Element::new`, `new WElement(tag)` and `element(tag)` in WASM.
 - `StaticSiteGenerator` writing outside its output directory (a `..` component, a root or
   drive prefix, or an existing symbolic link on the way), or `clean()` deleting outside it.
+  The output directory itself may be a symbolic link, as a deploy link is: the writers follow
+  it, and only `clean()` refuses it.
   `clean()` refuses `.`, the working directory and its ancestors, the home directory, and
   top-level directories such as `/usr`. Since 2.0.0 it also refuses a symbolic link and any
   directory that has contents but no `.molt-output` marker, because a relative output path is
   resolved against the current directory of the process, which may belong to another project.
-  A symlink created *while* a build runs is a race this crate does not close.
+  The marker is left by the first write into a directory that was missing or empty, and by
+  `clean(true)`; a write into a directory that already had something in it does not leave
+  it, so writing there never turns someone else's directory into one `clean()` empties. Nor
+  can a write be told to make the marker: a path with a component named `.molt-output` is
+  refused (in any case, and in the spellings a filesystem folds into it: trailing dots and
+  spaces, a `:stream` suffix, the invisible characters HFS+ ignores), `copy_dir` does not
+  copy one out of its source, and `clean()` takes only a regular file for it. The folds were
+  checked on APFS and HFS+; the Windows ones are refused by rule and were not run on Windows.
+  `copy_asset` and `copy_dir` refuse to copy when anything already sits at their temporary
+  name, as `write_file` does: a symbolic or a hard link left there would otherwise be written
+  through. A link created *while* a build runs is a race this crate does not close.
 
 ### Rendering depth is no longer bounded by the stack
 
@@ -133,15 +156,26 @@ dropping characters at or below U+0020, starts with `javascript:`, `vbscript:` o
 `data:text/html` (ASCII case-insensitive). `data:image/...` is left alone, and so is a
 non-URL attribute such as `title`. Comparison is on the stored value, so a value that went
 through `Attribute::new` has already turned `&` into `&amp;` and is not decoded back into a
-scheme.
+scheme. The decode covers every numeric reference and the named ones for the characters the
+policy compares or splits at: `&colon;`, `&sol;`, `&comma;`, `&semi;`, `&Tab;` and
+`&NewLine;`. No other named reference decodes to a character of a blocked prefix: the one
+that gives ASCII letters is `&fjlig;` (`fj`), which none contains.
 
 Also checked: `ping`, `manifest` and `longdesc`, and `srcset`, whose comma-separated
-candidates are each checked (a `javascript:` URL in any one blanks the attribute). On
-`iframe`, `frame`, `embed` and `object`, a `src` or `data` that starts with `data:` is
-blocked unless it is a raster image (`png`, `jpeg`, `gif`, `webp`, `avif`, `bmp`): those
-elements load a document, and `data:image/svg+xml` or `data:application/xhtml+xml` run script
-in it. The same SVG as an `<img>` source is inert and is left alone. `srcdoc` is not a URL but
-a whole HTML document the frame runs; it is written empty for any non-empty value.
+candidates are each checked after the decode (a `javascript:` URL in any one blanks the
+attribute). On `iframe`, `frame`, `embed` and `object`, a `src` or `data` that starts with
+`data:` is blocked unless its media type is exactly a raster image (`image/png`, `jpeg`,
+`gif`, `webp`, `avif`, `bmp`): those elements load a document, and `data:image/svg+xml` or
+`data:application/xhtml+xml` run script in it. The match is on the whole media type, so
+`image/png+xml` does not pass. The same SVG as an `<img>` source is inert and is left alone.
+`srcdoc` is not a URL but a whole HTML document the frame runs; it is written empty for any
+non-empty value.
+
+On the SVG animation elements (`animate`, `set` and the other `animate…` tags), `values`,
+`to`, `from` and `by` are written as `#` when any `;`-separated item is a script URL. An
+animation writes those values into the attribute its `attributeName` names, and
+`<a><animate attributeName="href" values="javascript:…">` makes the link navigate there.
+The renderer sees one attribute at a time, so they are checked whatever they animate.
 
 `Attribute::trusted_url` and `Element::trusted_url` (and `trustedUrl` on the WASM element)
 skip that check, `srcdoc` included. The value is still attribute-escaped. Use them only for a
@@ -150,7 +184,16 @@ URL, or a `srcdoc` document, you wrote.
 Not checked: `<meta http-equiv="refresh" content="0;url=javascript:…">`. The HTML
 specification tells the browser to ignore a `javascript:` URL there, and checking it would
 need the element's other attributes. Event-handler attributes (`on*`) and `style` set through
-`attr()` are not filtered either: do not map untrusted *keys* into `attr()`.
+`attr()` are not filtered either: do not map untrusted *keys* into `attr()`. A
+`data:image/svg+xml` URL in an `href` is left alone as well: a link is a navigation of the
+top-level page, which Chromium refuses for a `data:` URL (checked in 159; other browsers
+were not run).
+
+One limit of the types: a `Markup` is safe where the node that made it writes it. Taking the
+`Markup` out of a `Node::Comment` and putting it in a `Node::Text` or `Node::Raw` writes
+comment text, which is not HTML-escaped, as markup. No constructor does that; an audit that
+greps for the escape hatches should also grep for `Node::Text(` and `Node::Raw(` built by
+hand.
 
 The design, and the work that is deliberately not in this crate, is in
 [docs/plans/2026-10-17-seguranca-e-performance.md](docs/plans/2026-10-17-seguranca-e-performance.md).

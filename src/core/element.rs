@@ -421,7 +421,8 @@ impl Element {
     /// Whether this element closes without an end tag, dropping content and children.
     ///
     /// Void tags do this on their own. [`Self::self_closing`] opts any other tag into the
-    /// same shape.
+    /// same shape, except a raw-text tag (`iframe`, `script`, `textarea`, …), which drops its
+    /// content and children too but is written with its end tag.
     ///
     /// # Examples
     /// ```
@@ -592,9 +593,13 @@ impl Element {
     ///
     /// The hash covers the content **as it is written into the page**: text set with
     /// [`Self::text`] is hashed after escaping, and [`Self::raw_text`] as it is. The child
-    /// nodes are hashed as the compact render writes them, so for an element with children the
-    /// pretty render, which indents them, does not match. The usual element, a single text,
-    /// renders the same in both. Change one byte and the hash changes, which is the point.
+    /// nodes are hashed as the compact render writes them inside the element, where an
+    /// attribute value has `<` and `>` escaped and a comment is not written. For an element
+    /// with children the pretty render, which indents them, does not match, and neither does
+    /// a render with [`RenderOptions::with_xhtml_self_closing`] or
+    /// [`RenderOptions::with_max_depth`], which write an element child differently. The
+    /// usual element, a single text, renders the same in all of them. Change one byte and
+    /// the hash changes, which is the point. The tag is matched without regard to case.
     ///
     /// # Examples
     /// ```
@@ -611,17 +616,16 @@ impl Element {
     /// ```
     #[must_use]
     pub fn csp_hash(&self) -> Option<String> {
-        if !matches!(self.tag(), "script" | "style") || self.self_closing {
+        let tag = self.tag();
+        let hashable = tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style");
+        if !hashable || self.self_closing {
             return None;
         }
         let mut body = String::new();
         if let Some(content) = &self.content {
             body.push_str(content);
         }
-        let options = RenderOptions::compact();
-        for child in &self.children {
-            child.write_into(&mut body, &options, 0);
-        }
+        crate::core::node::write_raw_text_children(&self.children, &mut body);
         let digest = crate::core::digest::sha256(body.as_bytes());
         Some(format!("sha256-{}", crate::core::digest::base64(&digest)))
     }
@@ -680,6 +684,12 @@ impl Element {
     /// Attributes are still written, which is what keeps the URL policy in front of a tag
     /// that would otherwise have been emitted as raw markup.
     ///
+    /// A raw-text tag is the exception. `iframe`, `script`, `style`, `textarea`, `title`,
+    /// `noscript` and the other elements the parser reads as text have no self-closing form
+    /// in HTML: the parser ignores the `/`, and the element left open takes the rest of the
+    /// page as its text. For those, `true` drops the content and children and writes the end
+    /// tag.
+    ///
     /// # Examples
     /// ```
     /// use molt::core::RenderOptions;
@@ -690,6 +700,8 @@ impl Element {
     ///     field.render_with(&RenderOptions::compact().with_xhtml_self_closing(true)),
     ///     "<div id=\"x\" />"
     /// );
+    /// let frame = iframe().attr("src", "/x").self_closing(true).text("no");
+    /// assert_eq!(frame.render(), "<iframe src=\"/x\"></iframe>");
     /// ```
     #[must_use]
     pub fn self_closing(mut self, yes: bool) -> Self {
@@ -951,6 +963,32 @@ mod tests {
         assert_eq!(
             element.csp_hash(),
             Some(format!("sha256-{}", crate::core::digest::base64(&digest)))
+        );
+    }
+
+    /// Under `<script>` the writer escapes `<` and `>` in a descendant's attribute value and
+    /// writes no comment. The hash is of those bytes, or the browser refuses the block.
+    #[test]
+    fn csp_hash_is_of_the_bytes_a_raw_text_parent_gets() {
+        let element = script()
+            .raw_text("a();")
+            .child(Node::comment("note"))
+            .child(crate::elements::span().attr("title", "a<b"));
+        let rendered = element.render();
+        let inner = rendered
+            .strip_prefix("<script>")
+            .and_then(|rest| rest.strip_suffix("</script>"))
+            .expect("one script");
+        assert_eq!(inner, r#"a();<span title="a&lt;b"></span>"#);
+        let digest = crate::core::digest::sha256(inner.as_bytes());
+        assert_eq!(
+            element.csp_hash(),
+            Some(format!("sha256-{}", crate::core::digest::base64(&digest)))
+        );
+        // A tag is a script to the browser however it is spelled.
+        assert_eq!(
+            Element::new("SCRIPT").raw_text("a();").csp_hash(),
+            script().raw_text("a();").csp_hash()
         );
     }
 

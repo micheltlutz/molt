@@ -45,8 +45,8 @@ W1–W2). Batch C = performance, measured (P0 onward). Batch D = the remaining s
   the `<noscript>` early. `escape_attribute` leaves `<` `>` alone because they cannot end a
   quoted value, and the golden fixtures depend on that. (#5, PR #46)
 - **Cause.** Under a raw-text ancestor (`noscript`, `iframe`, `xmp`, `noembed`, `noframes`,
-  `script`, `style`, `plaintext`) the parser is not reading attributes at all; the first
-  `</tag>` ends the element wherever it appears.
+  `script`, `style`, `plaintext`; `textarea` and `title` since L46) the parser is not reading
+  attributes at all; the first `</tag>` ends the element wherever it appears.
 - **Rule.** When a fixture constraint forbids the safe escape everywhere, make it **contextual**:
   the writer keeps a counter of enclosing raw-text elements and escapes `<` `>` only there.
   Do not widen `escape_attribute`; do record the contextual rule in `SECURITY.md`.
@@ -321,7 +321,8 @@ allow it everywhere and frames run script. `is_blocked_in(tag, key, value)` take
 and the writer passes `element.tag()` (the same trick as the raw-text ancestor counter, L3).
 `is_blocked(key, value)` stays as the context-free form. Other items in the same PR: `srcset`
 must be checked per candidate, because normalising the whole value deletes the spaces that
-separate candidates; `srcdoc` is markup, not a URL, so its replacement is empty, not `#`.
+separate candidates (since 2.0.2 the value is decoded first and split at its commas after,
+L48); `srcdoc` is markup, not a URL, so its replacement is empty, not `#`.
 
 Say what you did **not** do. `<meta http-equiv=refresh content="0;url=javascript:…">` is left
 alone because the HTML specification tells browsers to ignore a `javascript:` URL there, and
@@ -479,6 +480,101 @@ the release was merged and tagged, the crate published, and only then did Pages 
 - **Guard.** `scripts/verify.sh`
 
 ---
+
+### L46. A rule that depends on the ancestor is asked of every node kind, every spelling and every way an element ends
+
+(`src/core/node.rs`, `src/core/tags.rs`, the review of 2.0.1)
+
+L3 escaped `<` and `>` in attribute values under a raw-text ancestor. A review of 2.0.1 found
+four other ways out of the same elements; each ran script in Chromium 159. A `Node::comment`
+child: raw text has no comments, so a `</noscript>` in one ended the element. `textarea` and
+`title`, which the parser also reads as text. `Element::new("NOSCRIPT")`: the list was matched
+by case and a browser ignores it. And `iframe().self_closing(true)`, which left the element
+open. L3's list came from the bug report, and its fix from the one node kind in it.
+
+- **Rule.** When the writer learns a context, go through every node kind (text, raw, comment,
+  fragment, element) and every way an element is opened and closed, and decide each there.
+- **Rule.** Take the set from the specification of whoever reads the output (the tokenizer's
+  RAWTEXT, RCDATA, script data and PLAINTEXT states) and match names as it does.
+- **Rule.** State it as a property, with a model of the reader written apart from the crate
+  (L36): the one below fails with any one of the four fixes switched off.
+- **Guard.** `a_comment_under_a_raw_text_parent_is_not_written`,
+  `an_attribute_under_textarea_or_title_cannot_end_the_element`,
+  `a_raw_text_tag_is_recognised_in_any_case`,
+  `a_self_closing_raw_text_element_is_still_closed`,
+  `no_escaped_string_becomes_a_tag_wherever_it_is_put`,
+  `csp_hash_is_of_the_bytes_a_raw_text_parent_gets`
+
+### L47. A proof of ownership is written only where the claim is true
+
+(`src/ssg.rs`, the review of 2.0.1)
+
+L41 made `clean()` ask for the `.molt-output` marker. Every write left the marker, whatever
+the directory already held, so one `write_file` into a folder of someone else's files made it
+Molt's to empty: the proof was issued by the act it was meant to authorise. The same review
+found `copy_asset` writing through a link left at its temporary name (`fs::copy` opens its
+destination) and `copy_dir` copying into itself a directory that did not exist yet.
+
+- **Rule.** Leave the marker only when everything in the directory will be yours: it was
+  missing or empty. Ask, and mark, before creating anything else: the parent directories
+  change the answer, and a write that fails half-way must not leave the directory unmarked.
+- **Rule.** A second path to the same effect (a copy beside a write) gets the same guard, or
+  a comment and a test saying why it differs.
+- **Rule.** A fact about the filesystem that the call itself changes is asked again after it.
+- **Guard.** `writing_into_a_directory_that_already_had_files_does_not_mark_it`,
+  `the_first_write_marks_a_missing_or_an_empty_directory_however_deep_it_lands`,
+  `a_first_write_that_fails_still_leaves_the_directory_marked`,
+  `only_a_missing_or_an_empty_directory_is_unclaimed`,
+  `copy_asset_does_not_write_through_a_link_left_at_its_temporary_name`,
+  `copy_asset_does_not_write_into_a_file_left_at_its_temporary_name`,
+  `copy_dir_does_not_copy_an_output_directory_it_creates_into_itself`,
+  `copy_dir_does_not_copy_its_destination_into_itself`
+
+### L48. Decode, then split; and an allow list matches the whole value
+
+(`src/core/url_policy.rs`, the review of 2.0.1)
+
+Three gaps in one policy, each a comparison made on the wrong form of the value. A `srcset`
+was split at `,` and each candidate decoded, but a browser decodes first, so `&#44` was a comma
+the policy never saw. The raster list for `data:` URLs in frames matched a prefix, and
+`data:image/png+xml` starts with `data:image/png`. The decoder knew `&colon;` but not `&sol;`,
+and `data:text/html` has a `/` in it. A fourth was a missing row: an SVG `<animate>` with
+`attributeName="href"` writes its `values` into a link's `href`.
+
+- **Rule.** Bring the value to the form the browser acts on (decoded, whitespace dropped) and
+  only then split or compare it.
+- **Rule.** A list that allows matches the whole value; only a list that blocks may match a
+  prefix. An unknown value then fails closed.
+- **Rule.** A partial decoder says which references it knows and why those are enough: here,
+  every character the comparisons turn on. Add a comparison, revisit the list.
+- **Guard.** `a_srcset_is_decoded_before_it_is_split`,
+  `an_embedded_data_url_passes_only_as_exactly_a_raster_type`,
+  `a_named_slash_cannot_spell_a_data_document`,
+  `an_svg_animation_cannot_carry_a_script_url_into_an_href`,
+  `a_script_url_is_not_written_as_an_item_of_a_list`,
+  `a_frame_is_not_given_a_data_url_it_would_render_as_a_document`
+
+### L49. What a destructive call believes, no other call can be told to write
+
+(`src/ssg.rs`, the audit of the fix in L47)
+
+L47 stopped the writers from leaving the marker in a directory that had files. An audit of
+that fix wrote it anyway: `write_file("x", ".molt-output")`, a page whose slug was
+`.molt-output`, and `copy_dir` of a directory Molt had built, whose marker went with the
+pages. `clean()` then emptied a directory of someone else's files. The fix had guarded the
+act of marking and left the marker's name an ordinary path.
+
+- **Rule.** A file one call trusts is a reserved name for every call that takes a path:
+  refused as any component, and left behind when a tree is copied.
+- **Rule.** Compare the name as the filesystem under the site does, not as `==` does: case
+  (APFS, NTFS), the invisible characters HFS+ ignores, what Windows drops from the end of a
+  name. Refusing too much costs nothing here.
+- **Rule.** Say what form the proof has (a regular file) and accept no other.
+- **Rule.** A fixed guard is attacked by someone who did not write the fix, before it ships.
+- **Guard.** `no_write_can_be_told_to_make_the_marker`,
+  `the_marker_is_recognised_however_a_filesystem_would_fold_its_name`,
+  `copy_dir_leaves_the_marker_of_its_source_behind`,
+  `a_marker_that_is_not_a_file_does_not_hand_a_directory_over`
 
 ## Process lessons
 

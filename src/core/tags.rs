@@ -1,4 +1,10 @@
-//! The two tag sets the renderer branches on.
+//! The tag sets the renderer branches on.
+//!
+//! A browser compares tag names without regard to ASCII case, and a tag is written as the
+//! caller spelled it. The raw-text lookup therefore ignores case: `<NOSCRIPT>` is as much raw
+//! text as `<noscript>`, and a writer that missed it escaped for the wrong context.
+//! [`is_void`] and [`is_whitespace_sensitive`] match lower case only: a tag they miss is
+//! written with the wrong shape (`<IMG></IMG>`), which nobody can use to write markup.
 
 /// Elements that have no closing tag. Content and children on one of these are dropped.
 ///
@@ -14,13 +20,15 @@ pub const VOID_TAGS: &[&str] = &[
 /// Elements whose text content is significant, so pretty printing must not indent inside them.
 pub const WHITESPACE_SENSITIVE_TAGS: &[&str] = &["pre", "code", "textarea"];
 
-/// Elements whose content the HTML parser reads as raw text rather than as markup.
+/// Elements whose content the HTML parser reads as text rather than as markup.
 ///
-/// Inside one of these, the first `</tag>` ends the element no matter where it appears —
-/// including inside a quoted attribute value of a descendant. `noscript` is on the list
-/// because browsers parse it as raw text whenever scripting is enabled, which is the case
-/// that matters (a tracking `<img>` in `<noscript>` is common).
-const RAW_TEXT_TAGS: [&str; 8] = [
+/// Inside one of these, the first `</tag>` ends the element no matter where it appears:
+/// inside a quoted attribute value of a descendant, or inside what was meant as a comment.
+/// `noscript` is on the list because browsers parse it as raw text whenever scripting is
+/// enabled, which is the case that matters (a tracking `<img>` in `<noscript>` is common).
+/// `textarea` and `title` are *escapable* raw text: character references are decoded in
+/// them, but tags are not read, so they end the same way.
+const RAW_TEXT_TAGS: [&str; 10] = [
     "iframe",
     "noembed",
     "noframes",
@@ -28,12 +36,18 @@ const RAW_TEXT_TAGS: [&str; 8] = [
     "plaintext",
     "script",
     "style",
+    "textarea",
+    "title",
     "xmp",
 ];
 
-/// Whether the parser reads the content of `tag` as raw text.
+/// Whether the parser reads the content of `tag` as raw text or escapable raw text.
+///
+/// ASCII case is ignored, as a browser ignores it in a tag name.
 pub(crate) fn is_raw_text(tag: &str) -> bool {
-    RAW_TEXT_TAGS.contains(&tag)
+    RAW_TEXT_TAGS
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(tag))
 }
 
 /// Whether `tag` is safe to write between `<` and `>`.
@@ -105,6 +119,32 @@ mod tests {
         }
         for tag in ["div", "p", "span", "table", "section"] {
             assert!(!is_void(tag), "{tag} should not be void");
+        }
+    }
+
+    #[test]
+    fn the_raw_text_set_is_what_the_parser_reads_as_text() {
+        for tag in [
+            "iframe",
+            "noembed",
+            "noframes",
+            "noscript",
+            "plaintext",
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+        ] {
+            assert!(is_raw_text(tag), "{tag}");
+            assert!(
+                is_raw_text(&tag.to_ascii_uppercase()),
+                "{tag} in upper case"
+            );
+            assert!(!is_void(tag), "{tag} must not also be void");
+        }
+        for tag in ["div", "template", "select", "svg", "titles", "pre", ""] {
+            assert!(!is_raw_text(tag), "{tag:?}");
         }
     }
 

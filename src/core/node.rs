@@ -41,13 +41,18 @@ pub enum Node {
     Fragment(Vec<Node>),
 }
 
-/// A string that is safe to write into the output exactly as it is.
+/// A string that is safe to write into the output exactly as it is, **by the node that
+/// made it**.
 ///
 /// What a [`Node::Text`], [`Node::Raw`] or [`Node::Comment`] holds. It has **no public
 /// constructor**: the only ways in are [`Node::text`] (which escapes), [`Node::comment`]
 /// (which neutralises `--`) and [`Node::raw`] (the greppable escape hatch). Before this
 /// type the variants held a bare `String`, so `Node::Text("<script>".into())` skipped the
 /// escaping that the rest of the crate promises happens once, on entry.
+///
+/// The three are made safe for three different places. A comment's content is not
+/// HTML-escaped, so do not take the `Markup` out of a [`Node::Comment`] and put it in a
+/// [`Node::Text`]: it would be written as markup. No constructor does that.
 ///
 /// # Examples
 /// ```
@@ -476,6 +481,16 @@ enum Step<'a> {
     DropIfEmpty { mark: usize, after: usize },
 }
 
+/// Writes the children of a raw-text element as the compact render writes them inside it.
+///
+/// That is not what the same nodes render to on their own: under a raw-text parent an
+/// attribute value has `<` and `>` escaped and a comment is not written.
+/// [`Element::csp_hash`] hashes these bytes, so the hash is of what the page carries.
+pub(crate) fn write_raw_text_children(children: &[Node], out: &mut String) {
+    let stack = children.iter().rev().map(Step::Compact).collect();
+    run_steps_with::<false>(stack, out, &RenderOptions::compact(), 0, 1);
+}
+
 /// Drives the steps until the tree is written.
 fn write_tree(start: Step<'_>, out: &mut String, options: &RenderOptions) {
     let mut stack = Vec::with_capacity(16);
@@ -489,9 +504,9 @@ fn run_steps(stack: Vec<Step<'_>>, out: &mut String, options: &RenderOptions, al
     // one that does not. The counter costs a few percent per element on a wide tree, and most
     // renders set no limit, so they run the copy without it.
     if options.max_depth.is_some() {
-        run_steps_with::<true>(stack, out, options, already_open);
+        run_steps_with::<true>(stack, out, options, already_open, 0);
     } else {
-        run_steps_with::<false>(stack, out, options, already_open);
+        run_steps_with::<false>(stack, out, options, already_open, 0);
     }
 }
 
@@ -503,11 +518,12 @@ fn run_steps_with<const LIMITED: bool>(
     out: &mut String,
     options: &RenderOptions,
     already_open: usize,
+    enclosing_raw_text: usize,
 ) {
     // How many raw-text elements (`noscript`, `script`, …) enclose the node being written.
-    // Their descendants' attribute values get `<` and `>` escaped; see
-    // `Attribute::write_into_in`.
-    let mut raw_text_depth = 0usize;
+    // Their descendants' attribute values get `<` and `>` escaped (see
+    // `Attribute::write_into_in`) and their comments are not written.
+    let mut raw_text_depth = enclosing_raw_text;
     // How many elements are open around the node being written, for `max_depth`. Counted
     // here, not read from the pretty indent depth, so compact mode is covered too.
     let mut open_depth = already_open;
@@ -517,7 +533,13 @@ fn run_steps_with<const LIMITED: bool>(
             // Escaped text and verbatim markup write the same way; they differ only in
             // when the escaping happened, which is at construction.
             Step::Compact(Node::Text(text) | Node::Raw(text)) => out.push_str(text),
-            Step::Compact(Node::Comment(content)) => write_comment(out, content),
+            // Raw text has no comments: `<!--` there is body text, and a `</script>` in it
+            // ends the element. Dropped, not escaped, because no escape exists in raw text.
+            Step::Compact(Node::Comment(content)) => {
+                if raw_text_depth == 0 {
+                    write_comment(out, content);
+                }
+            }
             Step::Compact(Node::Fragment(children)) => {
                 stack.extend(children.iter().rev().map(Step::Compact));
             }
@@ -528,8 +550,11 @@ fn run_steps_with<const LIMITED: bool>(
                 out.push_str(text);
             }
             Step::Pretty(Node::Comment(content), depth) => {
-                options.write_indent(out, depth);
-                write_comment(out, content);
+                // Before the indent, so the separator is rolled back and no blank line is left.
+                if raw_text_depth == 0 {
+                    options.write_indent(out, depth);
+                    write_comment(out, content);
+                }
             }
             Step::Pretty(Node::Fragment(children), depth) => {
                 // The children sit at the *parent's* depth, joined by newlines, with empty
@@ -654,9 +679,14 @@ fn push_compact_element<'a>(
     // A void element takes no content and no children — both are silently dropped; that is
     // the contract. `Element::self_closing` opts a non-void tag into the same
     // shape, so a caller can emit `<input />` without building a `Node::Raw` that would
-    // skip the URL policy in `Attribute::write_into`.
-    if is_void(element.tag()) || element.is_self_closing() {
+    // skip the URL policy in `Attribute::write_into`. A raw-text tag marked that way drops
+    // them too, but gets its end tag: see `write_self_closing_suffix`.
+    if is_void(element.tag()) {
         write_void_suffix(out, options);
+        return false;
+    }
+    if element.is_self_closing() {
+        write_self_closing_suffix(element.tag(), out, options);
         return false;
     }
 
@@ -696,8 +726,12 @@ fn push_pretty_element<'a>(
     out.push_str(element.tag());
     write_attributes(element.attributes(), out, in_raw_text, element.tag());
 
-    if is_void(element.tag()) || element.is_self_closing() {
+    if is_void(element.tag()) {
         write_void_suffix(out, options);
+        return false;
+    }
+    if element.is_self_closing() {
+        write_self_closing_suffix(element.tag(), out, options);
         return false;
     }
 
@@ -763,6 +797,22 @@ fn push_neutralised_comment(out: &mut String, content: &str) {
 fn write_attributes(attributes: &[Attribute], out: &mut String, in_raw_text: bool, tag: &str) {
     for attribute in attributes {
         attribute.write_into_in(out, in_raw_text, tag);
+    }
+}
+
+/// Ends a non-void element marked [`Element::self_closing`].
+///
+/// A raw-text tag is the exception to the void shape. HTML has no self-closing form for it:
+/// the parser ignores the `/` in `<iframe />`, the element stays open, and everything
+/// written after it is read as its raw text, where a `</iframe>` in an attribute value ends
+/// it. So it gets its closing tag, and its children are dropped as for any self-closing tag.
+fn write_self_closing_suffix(tag: &str, out: &mut String, options: &RenderOptions) {
+    if is_raw_text(tag) {
+        out.push_str("></");
+        out.push_str(tag);
+        out.push('>');
+    } else {
+        write_void_suffix(out, options);
     }
 }
 
@@ -978,6 +1028,160 @@ mod tests {
         );
         assert_eq!(tree.render_pretty().matches("a&lt;b&gt;c").count(), 1);
         assert_eq!(tree.render_pretty().matches("a<b>c").count(), 2);
+    }
+
+    /// `<textarea>` and `<title>` are escapable raw text: the parser decodes references in
+    /// them but reads no tags, so the first `</textarea>` ends the element wherever it is.
+    #[test]
+    fn an_attribute_under_textarea_or_title_cannot_end_the_element() {
+        for parent in ["textarea", "title"] {
+            let hostile = format!("</{parent}><script>alert(1)</script>");
+            let tree = Element::new(parent).child(span().attr("title", &hostile));
+            assert_eq!(
+                tree.render(),
+                format!(
+                    r#"<{parent}><span title="&lt;/{parent}&gt;&lt;script&gt;alert(1)&lt;/script&gt;"></span></{parent}>"#
+                ),
+                "{parent}"
+            );
+            assert!(!tree.render_pretty().contains("<script>"), "{parent}");
+        }
+    }
+
+    /// The context is the writer's, not the node's. A child rendered on its own was written
+    /// for no parent, and `Node::raw` puts it back as it is. `docs/pitfalls.md` warns of it;
+    /// this is the test behind that row.
+    #[test]
+    fn a_child_rendered_on_its_own_does_not_know_its_raw_text_parent() {
+        let hostile = "</noscript><img src=x onerror=alert(1)>";
+        let child = img().attr("alt", hostile);
+
+        assert_eq!(
+            Element::new("noscript").child(child.clone()).render(),
+            "<noscript><img alt=\"&lt;/noscript&gt;&lt;img src=x onerror=alert(1)&gt;\"></noscript>"
+        );
+        // Not trusted input: the hatch is what is under test, and it writes what it is given.
+        assert_eq!(
+            Element::new("noscript")
+                .child(Node::raw(child.render()))
+                .render(),
+            "<noscript><img alt=\"</noscript><img src=x onerror=alert(1)>\"></noscript>"
+        );
+    }
+
+    /// In raw text `<!--` does not open a comment, so a comment written there is body text
+    /// and a `</script>` inside it ends the element. Nothing is the only safe thing to write.
+    #[test]
+    fn a_comment_under_a_raw_text_parent_is_not_written() {
+        for parent in [
+            "noscript", "script", "style", "iframe", "xmp", "noembed", "noframes", "textarea",
+            "title",
+        ] {
+            let hostile = format!("</{parent}><img src=x onerror=alert(1)>");
+            let tree = div()
+                .child(
+                    Element::new(parent)
+                        .child(Node::comment(&hostile))
+                        .child(span().child(Node::fragment([Node::comment(&hostile)])))
+                        .child(span().text("kept")),
+                )
+                .child(Node::comment("after"));
+            assert_eq!(
+                tree.render(),
+                format!(
+                    "<div><{parent}><span></span><span>kept</span></{parent}><!-- after --></div>"
+                ),
+                "{parent}"
+            );
+            let pretty = tree.render_pretty();
+            assert!(!pretty.contains("onerror"), "{parent}: {pretty}");
+            assert!(
+                !pretty.contains("\n\n"),
+                "{parent} left a blank line: {pretty}"
+            );
+            assert!(pretty.contains("<!-- after -->"), "{parent}: {pretty}");
+        }
+
+        assert_eq!(
+            Element::new("noscript").child(Node::comment("x")).render(),
+            "<noscript></noscript>"
+        );
+        assert_eq!(
+            div().child(Node::comment("x")).render(),
+            "<div><!-- x --></div>",
+            "an ordinary parent keeps its comments"
+        );
+    }
+
+    /// A browser matches tag names without regard to case, so `<NOSCRIPT>` is raw text
+    /// however the caller spelled it.
+    #[test]
+    fn a_raw_text_tag_is_recognised_in_any_case() {
+        for (parent, closer) in [
+            ("NOSCRIPT", "noscript"),
+            ("Script", "script"),
+            ("sTyLe", "style"),
+            ("TextArea", "textarea"),
+        ] {
+            let hostile = format!("</{closer}><script>alert(1)</script>");
+            let tree = Element::new(parent)
+                .child(img().attr("alt", &hostile))
+                .child(Node::comment(&hostile));
+            assert_eq!(
+                tree.render(),
+                format!(
+                    r#"<{parent}><img alt="&lt;/{closer}&gt;&lt;script&gt;alert(1)&lt;/script&gt;"></{parent}>"#
+                ),
+                "{parent}"
+            );
+        }
+    }
+
+    /// HTML has no self-closing form for these tags: `<iframe />` leaves the element open and
+    /// everything after it is read as its raw text.
+    #[test]
+    fn a_self_closing_raw_text_element_is_still_closed() {
+        let tree = div()
+            .child(
+                Element::new("iframe")
+                    .attr("src", "/x")
+                    .self_closing(true)
+                    .child(span().text("dropped")),
+            )
+            .child(p().attr("title", "</iframe><script>alert(1)</script>"));
+        let closed = concat!(
+            r#"<div><iframe src="/x"></iframe>"#,
+            r#"<p title="</iframe><script>alert(1)</script>"></p></div>"#
+        );
+        assert_eq!(tree.render(), closed);
+        assert_eq!(
+            tree.render_with(&RenderOptions::compact().with_xhtml_self_closing(true)),
+            closed
+        );
+        assert_eq!(
+            tree.render_pretty(),
+            concat!(
+                "<div>\n  <iframe src=\"/x\"></iframe>\n",
+                "  <p title=\"</iframe><script>alert(1)</script>\"></p>\n</div>"
+            )
+        );
+
+        for tag in [
+            "iframe",
+            "noembed",
+            "noframes",
+            "noscript",
+            "plaintext",
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+        ] {
+            let element = Element::new(tag).self_closing(true);
+            assert_eq!(element.render(), format!("<{tag}></{tag}>"), "{tag}");
+            assert_eq!(element.render_pretty(), format!("<{tag}></{tag}>"), "{tag}");
+        }
     }
 
     #[test]
