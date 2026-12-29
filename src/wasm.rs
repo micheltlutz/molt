@@ -155,6 +155,10 @@ impl WElement {
 
     /// Renders this element as `<tag … />` (or `<tag … >` in HTML mode) with no content,
     /// even when the tag is not a void element.
+    ///
+    /// A raw-text tag (`iframe`, `script`, `textarea`, …) is written with its end tag
+    /// instead, `<iframe … ></iframe>`: HTML has no self-closing form for it, and left open
+    /// it would take the rest of the page as its text.
     #[wasm_bindgen(js_name = selfClosing)]
     #[must_use]
     pub fn self_closing(self, yes: bool) -> Self {
