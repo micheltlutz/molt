@@ -727,6 +727,8 @@ The error asked for a `std` of a target nobody had named, on a host that was gnu
 - **Rule.** A workflow only a schedule runs gets one `workflow_dispatch` run on its branch
   before the merge, and its first scheduled run is read. L43 is the same rule for a workflow
   that runs only on `main`; this one was outside the gate on purpose, so nothing made it loud.
+  Fuzz now also runs, for a few seconds a target, on a pull request that touches `fuzz/`,
+  `scripts/fuzz.sh` or the workflow itself, so a change to it is tried before it merges.
 - **Rule.** Reproduce a CI-only build failure before pushing a guess: a `cargo-fuzz` built for
   musl in a gnu container failed the same way on another architecture, and passed with the fix.
 - **Guard.** `scripts/fuzz.sh`, `.github/workflows/fuzz.yml`
