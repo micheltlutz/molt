@@ -19,8 +19,11 @@ not, and this command never does them.
    `## [Unreleased]`, so the unreleased section is left empty above it, and add one line
    under the new heading saying whether the public API or the rendered output changed. If
    `MIGRATION.md` has rows for this version, confirm they name it.
-5. Run `./scripts/verify.sh` and `cargo publish --locked --dry-run`. Both must pass; report
-   the `cargo-deny` caveat if it applies.
+5. Run `./scripts/verify.sh` and
+   `cargo publish --locked --dry-run --target-dir "$(mktemp -d)"`. Both must pass; report
+   the `cargo-deny` caveat if it applies. The dry run gets a target directory of its own
+   because it builds the packaged copy of the crate, and in the shared one cargo would
+   take that copy for the library from then on (L51).
 6. Show the diff and list the next steps, which are the user's to take: commit as
    `Update: versão $ARGUMENTS`, open a pull request from `release/$ARGUMENTS` to `develop`,
    merge `develop` into `main`, wait for CI on `main`, then tag `v$ARGUMENTS` on that
