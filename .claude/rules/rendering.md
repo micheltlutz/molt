@@ -24,8 +24,9 @@ encoded in a fixture or a test, so breaking one is a markup change (see
    `<script>`, not HTML escaping. Never substitute one for another; the fixtures depend on
    the differences. (`docs/history/MOLT_SPEC.md` §3.3 shows one escaper and is wrong.)
 4. **Void elements take no children.** The writer emits `>` and returns; a child added to
-   `img()` is silently dropped. `VOID_TAGS` in `src/core/tags.rs` stays sorted, because
-   `is_void` binary-searches it.
+   `img()` is silently dropped. `VOID_TAGS` in `src/core/tags.rs` stays in alphabetical
+   order: `is_void` scans it and no longer needs the order (the scan is what measured
+   faster), but the slice is public and was documented as sorted.
 5. **`<pre>`, `<code>` and `<textarea>` are never indented inside.** Their whitespace is
    what the browser displays (`WHITESPACE_SENSITIVE_TAGS`).
 6. **Empty children leave no blank line.** The pretty writer renders each child into a

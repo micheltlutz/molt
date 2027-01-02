@@ -8,7 +8,8 @@
 
 /// Elements that have no closing tag. Content and children on one of these are dropped.
 ///
-/// The 13 void elements of HTML. Kept sorted so [`is_void`] can binary-search it.
+/// The 13 void elements of HTML, in alphabetical order. [`is_void`] scans it and does not need
+/// the order; code outside the crate that searches the slice may.
 ///
 /// A slice, not an array, so the length is not part of the type: adding a tag is not a
 /// semver break.
@@ -89,7 +90,9 @@ pub fn is_valid_tag_name(tag: &str) -> bool {
 /// ```
 #[must_use]
 pub fn is_void(tag: &str) -> bool {
-    VOID_TAGS.binary_search(&tag).is_ok()
+    // A scan, not a binary search: `==` on `&str` rejects on the length before it reads a byte,
+    // while each probe of a search has to order two strings. Measured in `performance.md`.
+    VOID_TAGS.contains(&tag)
 }
 
 /// Whether `tag` renders its whitespace literally.
@@ -120,6 +123,13 @@ mod tests {
         for tag in ["div", "p", "span", "table", "section"] {
             assert!(!is_void(tag), "{tag} should not be void");
         }
+    }
+
+    #[test]
+    fn the_void_set_stays_in_alphabetical_order() {
+        // `is_void` no longer depends on it, so nothing else would notice; the slice is public
+        // and was documented as sorted.
+        assert!(VOID_TAGS.is_sorted());
     }
 
     #[test]
