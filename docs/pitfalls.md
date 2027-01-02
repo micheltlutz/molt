@@ -19,6 +19,9 @@ is in [`capabilities.md`](capabilities.md).
 | markup breaks out of a `<noscript>`, `<iframe>`, `<textarea>` or `<script>` whose child you rendered yourself | `Node::raw(child.render())`: rendered on its own, the child does not know that its parent reads text, so the `<` `>` in its attribute values are not escaped and a comment in it is written | add the element itself, `.child(child)`; `Node::raw` only for markup you wrote |
 | an attribute value breaks out of its quotes | you used `Attribute::raw`, which does **not** escape (it still runs the URL policy) | `Attribute::new`; `raw` only for a value you wrote and already escaped, with a comment |
 | `href="#"` where you wrote a URL | the URL policy blocked `javascript:`, `vbscript:`, `data:text/html` | use a real URL; `trusted_url` only for a URL **you** wrote |
+| `<use href="#">` where you wrote a `data:` URL, or `to="#"` on a `<set>` or an `<animate>` | since 2.1.0 no `data:` URL is written on an SVG `<use>`, nor one that is not a raster image in an animation that could write it there: the element it names is copied into the page, handlers included | refer to a fragment (`#icon`) or a sprite file (`/sprite.svg#icon`); `trusted_url` only for a `data:` URL **you** built |
+| `<b>` in a feed item shows as bold in the reader, or text with `<` in it loses a piece there | a feed reader reads an RSS `<description>` as HTML; Molt escapes it for XML only | for text, pass `escape_text(text)` as the description; pass markup only when you wrote it |
+| the browser refuses an inline script whose hash came from `csp_hash` | before 2.1.0 the hash was of the bytes, and a source file with Windows line endings has a CR the browser's parser drops | upgrade to 2.1.0, or normalise the line endings of the source |
 
 ## Something I added is missing
 
@@ -31,6 +34,8 @@ is in [`capabilities.md`](capabilities.md).
 | nothing renders for a false `@if` | by design: an empty fragment writes no blank line | — |
 | a comment inside `<script>`, `<style>`, `<noscript>`, `<iframe>`, `<textarea>` or `<title>` is missing | the browser reads those elements as text: `<!-- … -->` there is not a comment, and a closing tag in it ends the element, so since 2.0.2 it is not written | in a script or a style, write the language's own comment with `raw_text`; otherwise put the comment outside the element |
 | `clean()` answers `UnsafeCleanTarget` for a directory the build just wrote into | the directory had something in it before Molt wrote there (a file, a `.DS_Store`, a sub-directory another generator made), so since 2.0.2 the writes did not mark it as Molt's | start the build with `clean(true)` on a missing or empty directory, or adopt it once: `touch dist/.molt-output` |
+| the head has no `og:image`, `og:url` or `twitter:image`, or no `og:image:width` and `og:image:alt` | since 2.1.0 a tag with nothing to put in it is not written (2.0.2 wrote `content=""`), and the tags that describe the image go with it | call `.image(…)` and `.url(…)` on the `SeoBuilder` |
+| the feed's `<atom:link rel="self">` points at the wrong URL | it is taken to be `feed.xml` under the channel link | since 2.1.0, `RssGenerator::self_link(url)` |
 | `copy_asset` or `write_file` fails with `AlreadyExists` and the path of a `.molt-<pid>-<n>.tmp` file | something is already at the name of the temporary file: usually one a killed build left, met again because the new build has the same process id (a container) | delete the file the error names, or start the build with `clean(true)` |
 
 ## The output has the wrong shape
@@ -72,3 +77,7 @@ is in [`capabilities.md`](capabilities.md).
 | --- | --- | --- |
 | a deep-tree test aborts with a stack overflow in `assert_eq!` | before 2.0 the failure message formatted the tree with a recursive `Debug` | on 1.x compare with `assert!(a == b)`; since 2.0 `Debug` stops at 128 levels (#79) |
 | a test needs "the `<a>` inside this tree" | there was no way to search a tree | since 2.0, `Element::find`, `find_all` and `attribute`; see [`capabilities.md`](capabilities.md) |
+| `debug_assert_accessible` stops a debug build that passed on 2.0.2 | since 2.1.0 `audit` reports a link or a button whose content says nothing (an image with `alt=""`, an icon with no label), where any child used to count | give it text, an `aria-label` or a `title`; the list is in `MIGRATION.md` |
+| `audit_document` says nothing about a `for` or an `aria-labelledby` that names no id | the page holds raw markup (`Node::raw`, `raw_text`), which may hold the id, so the rules that say something is missing stand down | build that part of the page from elements, or check it in the browser |
+| `audit_document` reports `hidden-focus` on a link, a button or a field | it carries `aria-hidden="true"` and the keyboard still stops on it, so a screen reader says nothing there | add `tabindex="-1"` to it, put `inert` or `hidden` on the part of the page that is closed, or drop the `aria-hidden`. If a style sheet takes it out of the page (`display: none`), which the audit cannot see, filter the rule out |
+| `audit_document` reports a page you audited clean with `audit` | it runs the rules only a page can decide: language, title, a label that really points at the field, ids | fix them, or filter on `A11yIssue::rule` |

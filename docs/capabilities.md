@@ -30,13 +30,13 @@ below says where each API starts.
 | --- | --- | --- |
 | Tags and helpers | `molt::prelude::*` | 93 constructors (`div()`, `h1()`, `figure()`, …) plus `Element`, `Node`, `Render`, `RenderOptions` |
 | `Document`, `Layout` | `molt::Document`, `molt::Layout` | **Not in the prelude**: import them from the crate root |
-| Helpers over raw tags | `link_to(href)`, `image(src, alt)`, `script_src`, `stylesheet`, `button_typed`, `input_named` | `image` requires the `alt` |
+| Helpers over raw tags | `link_to(href)`, `image(src, alt)`, `image_sized`, `script_src`, `script_deferred`, `stylesheet`, `button_typed`, `input_named` | `image` requires the `alt` |
 | Names that dodge Rust keywords | `main_tag()`, `html_tag()` | `fn main` in a binary would shadow `main` |
 | Head metadata | `molt::seo` | `SeoBuilder`, `common`, `open_graph`, `twitter_card`, `meta_name`, `meta_property`, `json_ld`, `script_json` |
 | Sitemap | `molt::sitemap` | `SitemapGenerator::generate(&[SitemapUrl])`; `ChangeFreq` is an enum |
 | RSS | `molt::feed` | `RssGenerator`, `RssItem` |
 | Writing a site to disk | `molt::ssg::StaticSiteGenerator` | `SsgError` converts into `io::Error` with `?` |
-| Accessibility lint | `molt::accessibility::audit(&Node)` | images without `alt`, buttons and links without a name, iframes without `title`, inputs with no `aria-label` and no `id` for a `<label>` to point at |
+| Accessibility lint | `molt::accessibility::audit_document(&Document)` for a page, `audit(&Node)` for a component | a page: no language or title, a field no `<label>` points at, a `for` or `aria-labelledby` naming an id that is not there, an empty heading, a viewport that stops zoom, a link, a button or a field that carries `aria-hidden="true"` and still takes the focus. Both: images without `alt`, buttons and links without a name, iframes without `title`, unlabelled inputs. Each issue carries its `A11yRule` and WCAG criterion. Raw markup is taken at its word: inside a link it counts as a name, and on a page that holds some the rules about a missing id, label or title stand down |
 | Browser build | feature `wasm` | `WElement`, `WDocument` and friends in `molt::wasm` |
 
 The full list of tags is in [`tag-catalog.md`](tag-catalog.md).
@@ -57,8 +57,19 @@ The full list of tags is in [`tag-catalog.md`](tag-catalog.md).
 | `Debug` of a very deep tree | aborts the process | stops at 128 levels with `...` |
 | `clean()` of a directory Molt did not make | accepted | refused unless it holds the `.molt-output` marker |
 
-Every row is in [`../CHANGELOG.md`](../CHANGELOG.md), under the 2.0.0 heading or under
-`[Unreleased]` until that release is cut.
+| Need | 2.0.2 | Since 2.1.0 |
+| --- | --- | --- |
+| Audit a whole page: language, title, labels that point at a field, broken id references | `audit(&page.root().into())`, which copies the page and has none of those rules | `accessibility::audit_document(&Document)` borrows the page |
+| Tell one kind of finding from another, or skip one | match on the text of `A11yIssue::message` | `A11yIssue::rule`, an `A11yRule` with `as_str()` (`"image-alt"`) and `wcag()` (`"1.1.1"`) |
+| Read a list of rules to skip from a file or the command line | — | `"image-alt".parse::<A11yRule>()`; any other text is a `ParseA11yRuleError` |
+| Print a finding | `{:?}` | `A11yIssue` implements `Display`: `<img>: an image needs … (image-alt, WCAG 1.1.1)` |
+| An `<img>` that does not shift the page when it loads | `image(src, alt).attr("width", …).attr("height", …)` | `image_sized(src, alt, width, height)` |
+| A script that does not hold the page up | `script_src(src).bool_attr("defer")` | `script_deferred(src)` |
+| The feed's own URL, for `<atom:link rel="self">` | always `feed.xml` under the channel link | `RssGenerator::self_link(url)` |
+| `set_role` with the `Role` enum | `set_role(Role::Navigation.as_str())` | `set_role(Role::Navigation)` |
+
+Every row is in [`../CHANGELOG.md`](../CHANGELOG.md), under the heading of the version its
+column names or under `[Unreleased]` until that release is cut.
 
 ## 4. Things that are easy to get wrong
 
@@ -98,7 +109,8 @@ some names gives `E0599`.
 dependency on it).
 
 **Escaping is a one-way door.** `raw_text`, `Node::raw`, `Attribute::raw` and `trusted_url`
-skip it; grep for them to audit a project. A URL that resolves to `javascript:` and similar is
+skip it; grep for them to audit a project, and for `raw(` inside `html!`, which is the same
+hatch. A URL that resolves to `javascript:` and similar is
 written as `#`.
 
 *Doc test*, the 2.0 additions together:

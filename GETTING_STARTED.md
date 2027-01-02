@@ -91,8 +91,8 @@ its quotes; `<` and `>` are inert there, so they are left alone. In the text, ev
 is escaped. (Under `<noscript>`, `<iframe>`, `<script>` and the other raw-text elements the
 parser reads differently, and Molt escapes `<` and `>` in attributes there too.)
 
-The escape hatches are `raw_text`, `Node::raw` and `Attribute::raw`. They are named so that you
-can grep for them; use them only for markup you wrote.
+The escape hatches are `raw_text`, `Node::raw` and `Attribute::raw` (`raw(…)` inside `html!`).
+They are named so that you can grep for them; use them only for markup you wrote.
 
 ## A whole page
 

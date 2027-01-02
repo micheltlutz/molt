@@ -15,7 +15,7 @@ a new such place, add a row *and* a test.
 | --- | --- | --- | --- |
 | text content | `text()`, `Node::text`, `html!` `"…"`/`(expr)` | `escape_text` (`& < > " '`) on entry | `src/core/escape.rs` |
 | attribute value | `attr()`, `Attribute::new` | `escape_attribute` (`& " '`) on entry; `<` `>` escaped at write under raw-text ancestors, `textarea` and `title` included | `escape.rs`, `attribute.rs`, `node.rs` |
-| URL attribute value | `href`, `src`, `action`, `ping`, `srcset`, … | scheme policy at write time (`javascript:`, `vbscript:`, `data:text/html` → `#`), also on raw values, decoded before a list is split; on `iframe`/`frame`/`embed`/`object` a `data:` URL passes only when its media type is exactly a raster type | `src/core/url_policy.rs` |
+| URL attribute value | `href`, `src`, `action`, `ping`, `srcset`, … | scheme policy at write time (`javascript:`, `vbscript:`, `data:text/html` → `#`), also on raw values, decoded before a list is split (`srcset`, `imagesrcset`); on `iframe`/`frame`/`embed`/`object` a `data:` URL passes only when its media type is exactly a raster type, on an SVG `use` no `data:` URL passes, and the values of an SVG animation (`values`, `to`, `from`, `by`), which it writes into its target's `href`, pass neither a script URL nor a `data:` URL that is not a raster image | `src/core/url_policy.rs` |
 | `srcdoc` | `attr("srcdoc", …)` | blocked (written empty) unless `trusted_url` | `url_policy.rs` |
 | attribute **name** | `attr(key, …)` | omitted if it holds space, quote, `=`, `<`, `>`, `/`, control, or is empty | `attribute.rs` |
 | tag **name** | `Element::new`, `new WElement` | element dropped unless letter + `[A-Za-z0-9-_.:]*` | `tags::is_valid_tag_name` |
@@ -26,9 +26,11 @@ a new such place, add a row *and* a test.
 | `<meta>` name/value | `meta_name`, … | `Attribute::new` (escaped) | `src/seo.rs` |
 | `<link rel="canonical"/"alternate">` href and hreflang | `SeoBuilder::canonical`, `alternate` | `Attribute::new` (escaped); `href` goes through the URL policy, so `javascript:` is written as `#` | `src/seo.rs` |
 | XML text | sitemap, RSS | `escape_xml` (`'` → `&apos;`; XML-illegal characters dropped) | `sitemap.rs`, `feed.rs` |
+| RSS `<description>` | `RssItem::new`, `RssGenerator::new` | `escape_xml` only: a feed reader reads the decoded value as **HTML**, so it is markup by contract and the caller escapes text with `escape_text` first (documented on `RssItem`; whether it should be text by default is an open decision) | `feed.rs` |
+| RSS `<atom:link rel="self">` | `RssGenerator::self_link`, or the channel link and `/feed.xml` | omitted unless absolute `http(s)`; `escape_xml` | `feed.rs` |
 | sitemap `<loc>`, RSS `<link>` | `SitemapUrl`, `RssItem`, `RssGenerator` | omitted unless absolute `http(s)` (`url_policy::is_http_url`) | `sitemap.rs`, `feed.rs` |
 | output file path | `StaticSiteGenerator::*` | component whitelist, symlink refusal, atomic write; a temporary name that is taken is refused, by `create_new` for a page and by a check for a copy; a component that names the marker is refused | `src/ssg.rs` |
-| the directory `clean()` empties | `StaticSiteGenerator::clean` | missing, empty, or marked; the marker is a regular file, left only by `clean(true)` and by the first write into a missing or empty directory, never by a path that names it nor by `copy_dir` out of its source | `src/ssg.rs` |
+| the directory `clean()` empties | `StaticSiteGenerator::clean` | missing, empty, or marked; the marker is a regular file, left only by `clean(true)` and by the first write into a missing or empty directory (asked again once the path is made: through a missing component, `site/../public`, a full directory is reported missing), never by a path that names it nor by `copy_dir` out of its source | `src/ssg.rs` |
 | indent string | `RenderOptions::with_indent` | only spaces and tabs, at most 16; the field is private | `render.rs`, `wasm.rs` |
 | nesting depth | any tree | `RenderOptions::with_max_depth` drops deeper elements (opt-in) | `render.rs`, `node.rs` |
 | JSON in `<script>` | `seo::json_ld`, `seo::script_json` | `escape_json_script` (JSON `\uXXXX` escapes), not HTML escaping | `escape.rs`, `seo.rs` |
@@ -127,8 +129,9 @@ No network access in the library.
 
 ## Reviewing a diff for security (5 minutes)
 
-1. `grep -n "raw_text\|Node::raw\|Attribute::raw\|trusted_url"` in the diff: each needs a
-   reason in a comment.
+1. `grep -nE 'raw_text|raw\(|trusted_url|rawText|rawChild|trustedUrl'` in the diff: each
+   needs a reason in a comment. `raw\(` is there for `Node::raw`, `Attribute::raw` and the
+   `raw(…)` of `html!`; the last three are the JavaScript names of the WASM element.
 2. Does a new string reach the output? Add a row to the surface table and a hostile-input test.
 3. Does it walk a tree? Explicit stack, plus a 100,000-level test.
 4. Does it touch a path? Component whitelist, symlink check, pure guard, unique temp name.

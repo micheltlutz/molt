@@ -5,7 +5,8 @@
 O Molt monta uma string de HTML. Se a página carrega rápido depende, em boa parte, do que você
 envia junto: folhas de estilo, fontes, scripts e os cabeçalhos com que viajam. Esta página lista
 o que o site oficial, <https://www.molt-framework.io>, encontrou, e qual recurso do Molt tira
-cada armadilha.
+cada armadilha. Os dois últimos itens não vêm do site: são como a plataforma se comporta, e
+dizem isso.
 
 **Como ler a evidência.** Cada afirmação diz de onde vem. *Relatado* quer dizer que o autor do
 site mediu e anotou (o registro de atritos guardado no repositório do site, a partir de uma
@@ -112,6 +113,37 @@ let css = site.copy_asset_hashed("static/css/site.css", "css")?;
 let head = [preload_font(&font), stylesheet(&css)];
 # let _ = head;
 # Ok::<(), molt::ssg::SsgError>(())
+```
+
+### 7. Não deixe um script segurar a página
+
+Não vem do registro do site (plataforma web; não testado aqui). Um `<script src>` para o parser
+onde ele está até o arquivo ser baixado e executado, e tudo o que vem depois espera.
+`script_deferred` escreve `defer`: o arquivo é baixado enquanto a página é lida e roda quando o
+documento termina de ser lido, na ordem em que os scripts aparecem. O script do tema do item 5
+é a exceção, porque precisa rodar antes da primeira pintura, e por isso é inline.
+
+### 8. Dê a cada imagem o tamanho dela
+
+Também não vem do registro do site (plataforma web; não testado aqui). Até a imagem chegar o
+navegador não sabe a altura dela, então o que está abaixo se move quando ela chega, e é esse
+movimento que o Cumulative Layout Shift conta. `image_sized` escreve `width` e `height`, de
+onde o navegador tira a proporção e guarda o lugar. Ponha `loading="lazy"` numa imagem abaixo
+da primeira tela, e não na maior imagem dela. *Executado:*
+
+```rust
+use molt::prelude::*;
+
+let app = script_deferred("/js/app.js");
+let hero = image_sized("/hero.webp", "A rider at dawn", 1200, 630);
+let map = image_sized("/map.webp", "The route", 800, 600).attr("loading", "lazy");
+
+assert_eq!(app.render(), r#"<script src="/js/app.js" defer></script>"#);
+assert_eq!(
+    hero.render(),
+    r#"<img src="/hero.webp" alt="A rider at dawn" width="1200" height="630">"#
+);
+assert!(map.render().ends_with(r#"height="600" loading="lazy">"#));
 ```
 
 ## Medir

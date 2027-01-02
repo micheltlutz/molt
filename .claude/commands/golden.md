@@ -13,5 +13,6 @@ Run `cargo test --test golden` and report.
 Do **not** run `MOLT_UPDATE_FIXTURES=1`. Regenerating is an "ask every time" action
 (`.claude/rules/golden-fixtures.md`). If the change is intended, tell the user the three
 things that make it complete, a test asserting the new string, a `CHANGELOG.md` entry
-under *Security* or *Breaking*, and a row in the *Output changes* table of `MIGRATION.md`,
+under *Security*, *Fixed* or *Breaking*, and a row in the *Output changes* table of
+`MIGRATION.md`,
 and wait for them to ask for the regeneration.
