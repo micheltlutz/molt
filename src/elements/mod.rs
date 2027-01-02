@@ -85,10 +85,13 @@ define_elements! {
     meta => "meta",
     /// The document title: `<title>`.
     title => "title",
-    /// A script: `<script>`. Content is **not** escaped by default — use
-    /// [`Element::raw_text`](crate::core::Element::raw_text).
+    /// A script: `<script>`. The browser reads what is inside as code and decodes nothing,
+    /// so code you wrote goes in with [`Element::raw_text`](crate::core::Element::raw_text):
+    /// `text()` escapes as HTML, and `&lt;` would then be part of the code. Untrusted text has
+    /// no safe form here; for data use [`crate::seo::script_json`].
     script => "script",
-    /// Embedded CSS: `<style>`. Content is **not** escaped by default.
+    /// Embedded CSS: `<style>`. Read as a style sheet, not as HTML: write it with
+    /// [`Element::raw_text`](crate::core::Element::raw_text), and put no untrusted text in it.
     style => "style",
     /// External content: `<embed>`.
     embed => "embed",
@@ -274,10 +277,72 @@ pub fn image(src: impl AsRef<str>, alt: impl AsRef<str>) -> Element {
     img().attr("src", src).attr("alt", alt)
 }
 
+/// An image with its `src`, its `alt` and its size in CSS pixels:
+/// `<img src="…" alt="…" width="…" height="…">`.
+///
+/// With the two numbers the browser reserves the box before the file arrives, so what is
+/// under the image does not jump when it loads: the layout shift that Cumulative Layout Shift
+/// counts. They also give the aspect ratio when CSS makes the image fluid
+/// (`max-width: 100%; height: auto`), so pass the size of the file, not the size it is shown
+/// at. For an image far down the page add `.attr("loading", "lazy")`; never on the image the
+/// page opens with, which it would delay.
+///
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+///
+/// assert_eq!(
+///     image_sized("/hero.webp", "A rider at dawn", 1200, 630).render(),
+///     r#"<img src="/hero.webp" alt="A rider at dawn" width="1200" height="630">"#
+/// );
+/// ```
+#[must_use]
+pub fn image_sized(src: impl AsRef<str>, alt: impl AsRef<str>, width: u32, height: u32) -> Element {
+    image(src, alt)
+        .attr("width", width.to_string())
+        .attr("height", height.to_string())
+}
+
 /// A `<script src="…">`.
+///
+/// Written like this, the script stops the parser: what is below it in the page waits until
+/// the file has been fetched and run. Unless the script has to run before the page is read,
+/// use [`script_deferred`].
+///
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+///
+/// assert_eq!(
+///     script_src("/js/theme.js").render(),
+///     r#"<script src="/js/theme.js"></script>"#
+/// );
+/// ```
 #[must_use]
 pub fn script_src(src: impl AsRef<str>) -> Element {
     script().attr("src", src)
+}
+
+/// A script that does not hold the page up: `<script src="…" defer>`.
+///
+/// The browser fetches the file while it goes on reading the page, and runs it when the
+/// document has been parsed, in the order the scripts appear. That is how the web platform
+/// behaves; this crate's tests check the markup, not the browser. For a script nothing else
+/// waits for, such as analytics, `script_src(src).bool_attr("async")` runs it as soon as it
+/// arrives instead.
+///
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+///
+/// assert_eq!(
+///     script_deferred("/js/app.js").render(),
+///     r#"<script src="/js/app.js" defer></script>"#
+/// );
+/// ```
+#[must_use]
+pub fn script_deferred(src: impl AsRef<str>) -> Element {
+    script_src(src).bool_attr("defer")
 }
 
 /// A stylesheet link: `<link href="…" rel="stylesheet">`.
@@ -817,6 +882,35 @@ mod tests {
         assert_eq!(
             audio().attr("src", "/song.mp3").render(),
             r#"<audio src="/song.mp3"></audio>"#
+        );
+    }
+
+    #[test]
+    fn a_sized_image_carries_its_alt_and_the_box_the_browser_reserves() {
+        assert_eq!(
+            image_sized("/a.png?w=2&h=1", "A <cat>", 640, 0).render(),
+            r#"<img src="/a.png?w=2&amp;h=1" alt="A <cat>" width="640" height="0">"#
+        );
+        // The same element as `image` with the two attributes added by hand.
+        assert_eq!(
+            image_sized("/a.png", "", 1, 2).render(),
+            image("/a.png", "")
+                .attr("width", "1")
+                .attr("height", "2")
+                .render()
+        );
+    }
+
+    #[test]
+    fn a_deferred_script_carries_its_src_and_the_defer_attribute() {
+        assert_eq!(
+            script_deferred("/js/app.js?v=2&m=1").render(),
+            r#"<script src="/js/app.js?v=2&amp;m=1" defer></script>"#
+        );
+        // The URL policy applies as on any `src`.
+        assert_eq!(
+            script_deferred("javascript:alert(1)").render(),
+            r##"<script src="#" defer></script>"##
         );
     }
 

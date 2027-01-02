@@ -600,9 +600,16 @@ impl StaticSiteGenerator {
         // Asked, and answered with the marker, before anything else is created. Once the
         // parent directories exist the output directory is never empty again; and if making
         // them fails half-way, what was made is Molt's and must already be marked as such.
-        if is_missing_or_empty(&self.output_directory) {
-            fs::create_dir_all(&self.output_directory).map_err(io_error(&self.output_directory))?;
-            self.mark_output()?;
+        let directory = &self.output_directory;
+        if is_missing_or_empty(directory) {
+            fs::create_dir_all(directory).map_err(io_error(directory))?;
+            // Asked again, now of the directory itself. "Missing" can be an answer about the
+            // spelling: through a component that does not exist yet (`site/../public`) a
+            // directory that is there and full is not found, and making `site` has just made
+            // the path name it.
+            if is_missing_or_empty(directory) {
+                self.mark_output()?;
+            }
         }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(io_error(parent))?;
@@ -1408,6 +1415,42 @@ mod tests {
             fs::read_to_string(foreign.join("handbook.md")).expect("kept"),
             "mine"
         );
+    }
+
+    /// "Is it empty?" is asked of the directory, not of its spelling. Through a component
+    /// that does not exist yet (`site/../public`) the system answers "not found" for a
+    /// directory that is there and full, and making `site` then makes the path name it.
+    #[test]
+    fn a_directory_reached_through_a_missing_component_is_not_marked() {
+        let dir = TempDir::new("marker-through-missing");
+        let foreign = dir.0.join("public");
+        fs::create_dir_all(&foreign).expect("created");
+        fs::write(foreign.join("handbook.md"), "mine").expect("written");
+
+        for spelling in ["site/../public", "a/b/../../public", "public/x/.."] {
+            let site = StaticSiteGenerator::new(dir.0.join(spelling));
+            site.write_file("<p>hi</p>", "index.html").expect("written");
+            assert!(
+                !foreign.join(OUTPUT_MARKER).exists(),
+                "{spelling}: a write must not claim a directory that had files"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(foreign.join("index.html")).expect("written"),
+            "<p>hi</p>"
+        );
+        // Under its plain name the directory is still not Molt's to empty. The guard is asked,
+        // not `clean`: if this fails, `clean` would do what the test is about.
+        let error = guard_ownership(&foreign).expect_err("not marked, and not empty");
+        assert!(
+            matches!(error, SsgError::UnsafeCleanTarget { .. }),
+            "{error}"
+        );
+
+        // The same spelling of a directory that really is new is marked, as any first write.
+        let site = StaticSiteGenerator::new(dir.0.join("later/../fresh"));
+        site.write_file("<p>hi</p>", "index.html").expect("written");
+        assert!(dir.0.join("fresh").join(OUTPUT_MARKER).is_file());
     }
 
     /// Read-only, like the tests of the other guards: `""` joins as the working directory,

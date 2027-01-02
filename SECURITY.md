@@ -15,8 +15,8 @@ patch release, and the advisory is published once users have had a chance to upg
 
 ## Supported versions
 
-The latest released version. There are no long-term support branches. When 2.0.0 ships, 1.x
-stops receiving fixes, as 0.1.x did at 1.0.0: [`MIGRATION.md`](MIGRATION.md) is the way
+The latest released version. There are no long-term support branches: 1.x stopped receiving
+fixes when 2.0.0 shipped, as 0.1.x did at 1.0.0. [`MIGRATION.md`](MIGRATION.md) is the way
 forward, and several of the fixes below changed output or behaviour, so they are not
 backported. The 2.0.0 ones are the ownership check in `clean()` and a `Debug` that no longer
 aborts on a deep tree.
@@ -81,7 +81,10 @@ These are vulnerabilities:
   resolved against the current directory of the process, which may belong to another project.
   The marker is left by the first write into a directory that was missing or empty, and by
   `clean(true)`; a write into a directory that already had something in it does not leave
-  it, so writing there never turns someone else's directory into one `clean()` empties. Nor
+  it, so writing there never turns someone else's directory into one `clean()` empties. The
+  question is put to the directory after its path is made, not to the spelling: through a
+  component that does not exist yet (`site/../public`) the system reports a full directory
+  as missing, and until 2.1.0 the first write marked it. Nor
   can a write be told to make the marker: a path with a component named `.molt-output` is
   refused (in any case, and in the spellings a filesystem folds into it: trailing dots and
   spaces, a `:stream` suffix, the invisible characters HFS+ ignores), `copy_dir` does not
@@ -130,8 +133,14 @@ iteratively.
 These are **not** vulnerabilities, because they are documented behaviour:
 
 - `raw_text()` and `Node::Raw` not escaping their input. That is their entire purpose; they
-  are named and documented so that an audit can grep for them.
-- `<script>` and `<style>` content not being escaped by default. For
+  are named and documented so that an audit can grep for them. The same hatches have other
+  spellings, and a grep has to name them too: `raw(…)` inside `html!`, and `rawText`,
+  `rawChild` and `trustedUrl` on the WASM element
+  (`grep -rnE 'raw_text|raw\(|trusted_url|rawText|rawChild|trustedUrl'`).
+- `<script>` and `<style>` content having no safe form for untrusted text. The browser
+  reads what is inside as code and decodes nothing: `raw_text` writes it as given, and
+  `text()` escapes it as HTML, so the entities it writes (`&lt;`, `&amp;`) are part of the
+  code and a value such as `alert(1)`, which has nothing to escape, is code as it stands. For
   JSON data in a `<script>` (JSON-LD, a data block) use `seo::json_ld` or `seo::script_json`,
   which write `<`, `>` and `&` as JSON escapes so a `</script>` in a value cannot end the
   element. Untrusted text in script *code* has no safe form; do not put it there.
@@ -144,7 +153,12 @@ These are **not** vulnerabilities, because they are documented behaviour:
 U+000E–U+001F, U+FFFE, U+FFFF), because one of them makes the whole document ill-formed and a
 reader then rejects every entry. A sitemap `<loc>` and an RSS `<link>` that are not absolute
 `http(s)` URLs are left out, since feed readers and crawlers present them as something to
-open; `isPermaLink="true"` is written only for an `http(s)` guid. The sitemap protocol's
+open; `isPermaLink="true"` is written only for an `http(s)` guid, and the feed's
+`<atom:link rel="self">` only for an `http(s)` URL. An RSS `<description>` is escaped for XML
+and no further, because RSS lets it carry markup: a feed reader decodes it and reads the
+result as HTML, so text that came from a visitor has to be escaped as text first
+(`escape_text`; `RssItem` shows it). Whether the description should be text by default is an
+open decision. The sitemap protocol's
 50,000-URL and 50 MiB limits are exposed as `MAX_URLS`/`MAX_BYTES` with
 `SitemapGenerator::chunks`, not enforced silently.
 
@@ -161,20 +175,26 @@ policy compares or splits at: `&colon;`, `&sol;`, `&comma;`, `&semi;`, `&Tab;` a
 `&NewLine;`. No other named reference decodes to a character of a blocked prefix: the one
 that gives ASCII letters is `&fjlig;` (`fj`), which none contains.
 
-Also checked: `ping`, `manifest` and `longdesc`, and `srcset`, whose comma-separated
-candidates are each checked after the decode (a `javascript:` URL in any one blanks the
-attribute). On `iframe`, `frame`, `embed` and `object`, a `src` or `data` that starts with
+Also checked: `ping`, `manifest` and `longdesc`, and `srcset` and `imagesrcset`, whose
+comma-separated candidates are each checked after the decode (with a `javascript:` URL in any
+one, the attribute is written as `#`). On `iframe`, `frame`, `embed` and `object`, a `src` or `data` that starts with
 `data:` is blocked unless its media type is exactly a raster image (`image/png`, `jpeg`,
 `gif`, `webp`, `avif`, `bmp`): those elements load a document, and `data:image/svg+xml` or
 `data:application/xhtml+xml` run script in it. The match is on the whole media type, so
 `image/png+xml` does not pass. The same SVG as an `<img>` source is inert and is left alone.
+On an SVG `<use>`, an `href` or `xlink:href` that starts with `data:` is blocked whatever its
+media type: `<use>` copies the element the URL names into the page's own tree, handlers and
+links included. Chromium stopped loading `data:` there for that reason (from its release
+notes for 120; no browser was run for this).
 `srcdoc` is not a URL but a whole HTML document the frame runs; it is written empty for any
 non-empty value.
 
 On the SVG animation elements (`animate`, `set` and the other `animate…` tags), `values`,
-`to`, `from` and `by` are written as `#` when any `;`-separated item is a script URL. An
-animation writes those values into the attribute its `attributeName` names, and
-`<a><animate attributeName="href" values="javascript:…">` makes the link navigate there.
+`to`, `from` and `by` are written as `#` when any `;`-separated item is a script URL, or a
+`data:` URL that is not exactly a raster image. An animation writes those values into the
+attribute its `attributeName` names: `<a><animate attributeName="href" values="javascript:…">`
+makes the link navigate there, and `<set attributeName="href" to="data:…">` gives a `<use>`
+the document its own `href` would have been refused.
 The renderer sees one attribute at a time, so they are checked whatever they animate.
 
 `Attribute::trusted_url` and `Element::trusted_url` (and `trustedUrl` on the WASM element)
@@ -185,9 +205,12 @@ Not checked: `<meta http-equiv="refresh" content="0;url=javascript:…">`. The H
 specification tells the browser to ignore a `javascript:` URL there, and checking it would
 need the element's other attributes. Event-handler attributes (`on*`) and `style` set through
 `attr()` are not filtered either: do not map untrusted *keys* into `attr()`. A
-`data:image/svg+xml` URL in an `href` is left alone as well: a link is a navigation of the
-top-level page, which Chromium refuses for a `data:` URL (checked in 159; other browsers
-were not run).
+`data:image/svg+xml` or `data:application/xhtml+xml` URL in an `href`, an `action` or a
+`formaction` is left alone as well. As a navigation of the top-level page Chromium refuses
+a `data:` URL (checked in 159; other browsers were not run). Where the link targets a frame,
+or the page is itself framed, the document does load and runs script, in an origin of its
+own that can read nothing of the page: what a link to the author's own site would also do,
+and such a link is allowed. Blocking them would also stop the link that downloads an SVG.
 
 One limit of the types: a `Markup` is safe where the node that made it writes it. Taking the
 `Markup` out of a `Node::Comment` and putting it in a `Node::Text` or `Node::Raw` writes
@@ -228,5 +251,5 @@ Trusted Publishing.
 - Pass untrusted data through `text()` and `attr()`, never `raw_text()` or `Node::Raw`.
 - If you must inject markup you did not author, sanitize it with a real HTML sanitizer
   first — this crate escapes, it does not sanitize.
-- Run `molt::accessibility::audit` in development; several of its findings are also
-  signs of markup being assembled by hand.
+- Run `molt::accessibility::audit_document` on a page (`audit` on a component) in
+  development; several of its findings are also signs of markup being assembled by hand.

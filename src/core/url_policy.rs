@@ -23,8 +23,9 @@ const URL_ATTRIBUTES: &[&str] = &[
 ];
 
 /// `srcset` is a URL attribute too, but its value is a comma-separated list of
-/// `url descriptor` candidates, so it is checked one candidate at a time.
-const SRCSET: &str = "srcset";
+/// `url descriptor` candidates, so it is checked one candidate at a time. `imagesrcset` is the
+/// same list on a `<link rel="preload">`.
+const SRCSET_ATTRIBUTES: &[&str] = &["srcset", "imagesrcset"];
 
 /// `srcdoc` is not a URL: it is a whole HTML document the browser runs inside the `<iframe>`,
 /// scripts included, with the parent's origin unless the frame is sandboxed. It is blocked
@@ -56,9 +57,10 @@ const RASTER_MEDIA_TYPES: &[&str] = &[
 /// The attributes of an SVG animation element that hold what it writes into its target.
 ///
 /// `<a><animate attributeName="href" values="javascript:…">` makes the link navigate to the
-/// value, as if it had been its `href`. The writer sees one attribute at a time and cannot
-/// tell what `attributeName` says, so these are checked whatever they animate: a script URL
-/// is not a colour or a length either.
+/// value, as if it had been its `href`, and the same animation on a `<use>` makes it copy a
+/// `data:` document into the page. The writer sees one attribute at a time and cannot tell
+/// what `attributeName` says or which element is the target, so these are checked whatever
+/// they animate: neither URL is a colour or a length.
 const ANIMATION_VALUE_ATTRIBUTES: &[&str] = &["values", "to", "from", "by"];
 
 /// Whether `url` is an absolute `http://` or `https://` URL.
@@ -128,13 +130,17 @@ pub fn is_blocked(key: &str, value: &str) -> bool {
 
 /// As [`is_blocked`], for an attribute on the element `tag`.
 ///
-/// The tag matters for two rules. On `iframe`, `frame`, `embed` and `object`, a `src` or
+/// The tag matters for three rules. On `iframe`, `frame`, `embed` and `object`, a `src` or
 /// `data` that starts with `data:` is blocked unless its media type is exactly a raster
 /// image. Those elements load a document, and `data:image/svg+xml`,
 /// `data:application/xhtml+xml` and the like run script in it. The same URL on an `<img>` is
-/// inert and is left alone. And on an SVG animation element (`animate`, `set` and the other
-/// `animate…` tags), `values`, `to`, `from` and `by` are blocked when any `;`-separated item
-/// is a script URL, because `attributeName="href"` makes each of them the link's target.
+/// inert and is left alone. On an SVG `<use>`, an `href` or `xlink:href` that starts with
+/// `data:` is blocked whatever its media type: `<use>` copies the element the URL names into
+/// the page, with its handlers and links. And on an SVG animation element (`animate`, `set`
+/// and the other `animate…` tags), `values`, `to`, `from` and `by` are blocked when any
+/// `;`-separated item is a script URL or a `data:` URL that is not a raster image, because
+/// `attributeName="href"` makes each of them the `href` of the target: what a link navigates
+/// to and what a `<use>` copies.
 ///
 /// # Examples
 /// ```
@@ -144,7 +150,11 @@ pub fn is_blocked(key: &str, value: &str) -> bool {
 /// assert!(!is_blocked_in("iframe", "src", "data:image/png;base64,AAAA"));
 /// assert!(is_blocked_in("iframe", "src", "data:image/png+xml,<svg/>"));
 /// assert!(is_blocked_in("iframe", "srcdoc", "<script>alert(1)</script>"));
+/// assert!(is_blocked_in("use", "href", "data:image/svg+xml;base64,PHN2Zz4=#icon"));
+/// assert!(!is_blocked_in("use", "href", "/sprite.svg#icon"));
 /// assert!(is_blocked_in("animate", "values", "#a;javascript:alert(1)"));
+/// assert!(is_blocked_in("set", "to", "data:image/svg+xml;base64,PHN2Zz4=#icon"));
+/// assert!(!is_blocked_in("set", "to", "data:image/png;base64,iVBORw0KGgo="));
 /// assert!(!is_blocked_in("animate", "values", "0;1;0"));
 /// ```
 #[must_use]
@@ -152,11 +162,14 @@ pub fn is_blocked_in(tag: &str, key: &str, value: &str) -> bool {
     if eq_ignore_ascii_case(key, SRCDOC) {
         return !value.is_empty();
     }
-    if eq_ignore_ascii_case(key, SRCSET) {
-        return any_item_is_script_url(value, ',');
+    if SRCSET_ATTRIBUTES
+        .iter()
+        .any(|name| eq_ignore_ascii_case(key, name))
+    {
+        return any_candidate_is_script_url(value);
     }
     if !is_url_attribute(key) {
-        return is_animation_value(tag, key) && any_item_is_script_url(value, ';');
+        return is_animation_value(tag, key) && any_value_is_unsafe_as_an_href(value);
     }
     if value.bytes().any(|byte| byte == b'&' || byte <= b' ') {
         let normalized = normalize(value);
@@ -165,14 +178,26 @@ pub fn is_blocked_in(tag: &str, key: &str, value: &str) -> bool {
     has_blocked_scheme(value) || blocked_for_embedding(tag, key, value)
 }
 
-/// Whether any item of a list of URLs is a script URL: the candidates of a `srcset`, split
-/// at `,`, or the values of an SVG animation, split at `;`.
+/// Whether any candidate of a `srcset`, which is a list split at `,`, is a script URL.
 ///
 /// Decoded first and split second, which is the order a browser works in: `&#44` is the
 /// comma that starts the next candidate. Normalising also drops the whitespace before each
 /// item, and what follows the URL (a `srcset` descriptor) does not matter to a prefix test.
-fn any_item_is_script_url(value: &str, separator: char) -> bool {
-    normalize(value).split(separator).any(has_blocked_scheme)
+fn any_candidate_is_script_url(value: &str) -> bool {
+    normalize(value).split(',').any(has_blocked_scheme)
+}
+
+/// Whether any value of an SVG animation, which is a list split at `;`, is a URL its target
+/// must not get as an `href`: a script URL, which a link would navigate to, or a `data:`
+/// document, which a `<use>` would copy into the page.
+///
+/// Decoded first and split second, as for a `srcset`. A `data:` URL holds a `;` of its own
+/// before `base64`; the item that split leaves still starts with the scheme and the whole
+/// media type, which is all that is compared.
+fn any_value_is_unsafe_as_an_href(value: &str) -> bool {
+    normalize(value)
+        .split(';')
+        .any(|item| has_blocked_scheme(item) || is_data_document(item))
 }
 
 /// Whether `key` on `tag` is one of the values an SVG animation writes into its target.
@@ -188,13 +213,28 @@ fn is_animation_value(tag: &str, key: &str) -> bool {
     eq_ignore_ascii_case(local, "set") || starts_with_ignore_case(local, "animate")
 }
 
-/// A `data:` document loaded by an element that runs documents, and not a raster image.
+/// A `data:` document loaded by an element that runs documents, and not a raster image; or
+/// any `data:` URL where an SVG `<use>` would copy what it names into the page.
 fn blocked_for_embedding(tag: &str, key: &str, normalized: &str) -> bool {
+    // The scheme first: almost no URL is a `data:` URL, and this answers before the tag is
+    // compared with anything.
+    if !starts_with_ignore_case(normalized, "data:") {
+        return false;
+    }
+    if is_use_reference(tag, key) {
+        return true;
+    }
     let embeds = EMBEDDING_TAGS
         .iter()
         .any(|name| eq_ignore_ascii_case(tag, name))
         && (eq_ignore_ascii_case(key, "src") || eq_ignore_ascii_case(key, "data"));
-    if !embeds || !starts_with_ignore_case(normalized, "data:") {
+    embeds && is_data_document(normalized)
+}
+
+/// Whether `normalized` is a `data:` URL of anything but a raster image: a document, to an
+/// element that loads one.
+fn is_data_document(normalized: &str) -> bool {
+    if !starts_with_ignore_case(normalized, "data:") {
         return false;
     }
     // The media type ends at the first `;` (a parameter) or `,` (the data).
@@ -206,6 +246,18 @@ fn blocked_for_embedding(tag: &str, key: &str, normalized: &str) -> bool {
     !RASTER_MEDIA_TYPES
         .iter()
         .any(|allowed| eq_ignore_ascii_case(media_type, allowed))
+}
+
+/// Whether `key` on `tag` is what an SVG `<use>` refers to.
+///
+/// The element it names is cloned into the page's own tree, so a `data:` document there is
+/// markup of the page: an `onerror` in it is a handler of the page. Chromium stopped loading
+/// `data:` in `<use>` for that reason; an engine that still does is who this is for.
+fn is_use_reference(tag: &str, key: &str) -> bool {
+    // `svg:use` is the same element in a page served as XML.
+    let local = tag.rsplit(':').next().unwrap_or(tag);
+    eq_ignore_ascii_case(local, "use")
+        && (eq_ignore_ascii_case(key, "href") || eq_ignore_ascii_case(key, "xlink:href"))
 }
 
 fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
@@ -628,6 +680,96 @@ mod tests {
         );
     }
 
+    /// An element named `name` with one attribute, rendered: the rules that depend on the tag
+    /// are asked when the element writes its attributes.
+    fn on(name: &str, attribute: Attribute) -> String {
+        Element::new(name.to_string())
+            .add_attribute(attribute)
+            .render()
+    }
+
+    /// `<use>` copies the element its URL names into the page itself, handlers and links
+    /// included, so a `data:` document there is markup nobody escaped. Nothing a `<use>` can
+    /// show is a raster image, so no media type passes.
+    #[test]
+    fn an_svg_use_cannot_copy_a_data_document_into_the_page() {
+        let document = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='x'>\
+                        <image href='1' onerror='alert(1)'/></svg>#x";
+        for name in ["use", "USE", "svg:use"] {
+            for key in ["href", "xlink:href", "XLINK:HREF"] {
+                for url in [
+                    document,
+                    " DATA:image/svg+xml;base64,PHN2Zz4=#x",
+                    "data:image/png;base64,AAAA",
+                    "data:,x",
+                ] {
+                    assert_eq!(
+                        on(name, Attribute::new(key, url)),
+                        format!(r##"<{name} {key}="#"></{name}>"##),
+                        "{name} {key} {url:?}"
+                    );
+                }
+            }
+        }
+        // A character reference cannot spell the scheme past the check.
+        assert_eq!(
+            on(
+                "use",
+                Attribute::raw("href", "da&#116;a&colon;image/svg+xml,x")
+            ),
+            r##"<use href="#"></use>"##
+        );
+        // What a sprite really uses is left as it is, and so is the same URL where it is an
+        // image and runs nothing.
+        for url in ["#icon", "/sprite.svg#icon", "https://cdn.example/s.svg#i"] {
+            assert_eq!(
+                on("use", Attribute::new("href", url)),
+                format!(r#"<use href="{url}"></use>"#)
+            );
+        }
+        assert_eq!(
+            on(
+                "image",
+                Attribute::new("href", "data:image/svg+xml;base64,PHN2Zz4=")
+            ),
+            r#"<image href="data:image/svg+xml;base64,PHN2Zz4="></image>"#
+        );
+        assert_eq!(
+            on("user", Attribute::new("href", "data:image/png;base64,AAAA")),
+            r#"<user href="data:image/png;base64,AAAA"></user>"#,
+            "only the element named use"
+        );
+    }
+
+    /// `imagesrcset` is the `srcset` of a `<link rel="preload">`: the same list, read the
+    /// same way.
+    #[test]
+    fn the_srcset_of_a_preload_link_is_checked_like_any_other() {
+        for key in ["imagesrcset", "ImageSrcSet"] {
+            assert_eq!(
+                on(
+                    "link",
+                    Attribute::new(key, "/a.png 1x, javascript:alert(1) 2x")
+                ),
+                format!(r##"<link {key}="#">"##)
+            );
+            assert_eq!(
+                on(
+                    "link",
+                    Attribute::raw(key, "/a.png 1x&#44javascript:alert(1) 2x")
+                ),
+                format!(r##"<link {key}="#">"##)
+            );
+        }
+        assert_eq!(
+            on(
+                "link",
+                Attribute::new("imagesrcset", "/a.png 1x, /b.png 2x")
+            ),
+            r#"<link imagesrcset="/a.png 1x, /b.png 2x">"#
+        );
+    }
+
     /// An SVG animation writes its values into the attribute `attributeName` names, and that
     /// can be the `href` of the link around it: the link then navigates to the value.
     #[test]
@@ -678,6 +820,60 @@ mod tests {
                 .attr("to", "javascript:x")
                 .render(),
             r#"<router-link to="javascript:x"></router-link>"#
+        );
+    }
+
+    /// The other way into the `href` of a `<use>`: an animation writes its value there, so a
+    /// `data:` document in one is the document the `<use>` copies into the page.
+    #[test]
+    fn an_svg_animation_cannot_carry_a_data_document_into_an_href() {
+        let document = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='x'>\
+                        <image href='1' onerror='alert(1)'/></svg>#x";
+        for name in ["set", "animate", "ANIMATE", "svg:set"] {
+            for key in ["to", "from", "by", "values", "TO"] {
+                for url in [
+                    document,
+                    " DATA:text/html,<script>alert(1)</script>",
+                    "data:,x",
+                ] {
+                    let element = Element::new(name)
+                        .attr("attributeName", "href")
+                        .attr(key, url);
+                    assert_eq!(
+                        element.render(),
+                        format!(r##"<{name} attributeName="href" {key}="#"></{name}>"##),
+                        "{name} {key} {url:?}"
+                    );
+                }
+            }
+        }
+        // Any item of the list, however the scheme and the `;` before it are spelled.
+        for values in [
+            "#a;data:image/svg+xml,x",
+            "#a&#59da&#116;a&colon;image/svg+xml,x",
+            "#a; data:application/xhtml+xml,x",
+        ] {
+            assert_eq!(
+                on("animate", Attribute::raw("values", values)),
+                r##"<animate values="#"></animate>"##,
+                "{values:?}"
+            );
+        }
+        // A raster image is what an animated `<image href>` changes to, and runs nothing.
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(
+            on("set", Attribute::new("to", png)),
+            format!(r#"<set to="{png}"></set>"#)
+        );
+        // The same names on another element are another attribute.
+        assert_eq!(
+            on("router-link", Attribute::new("to", "data:text/plain,x")),
+            r#"<router-link to="data:text/plain,x"></router-link>"#
+        );
+        // And the caller who wrote the URL can say so.
+        assert_eq!(
+            on("set", Attribute::trusted_url("to", "data:image/svg+xml,x")),
+            r#"<set to="data:image/svg+xml,x"></set>"#
         );
     }
 

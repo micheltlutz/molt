@@ -59,5 +59,6 @@ the version is in `Cargo.lock`): `llms.txt`, `docs/capabilities.md`, `docs/pitfa
 - `use molt::prelude::*;`, plus `molt::Document` and `molt::Layout` from the crate root.
 - Check the version column in `docs/capabilities.md`; if the API is missing in this version,
   say so instead of searching the source for it.
-- Assert on the exact rendered string, and run `accessibility::audit` on trees that matter.
+- Assert on the exact rendered string, and run `accessibility::audit_document` on pages
+  (`audit` on components) that matter.
 ```

@@ -40,6 +40,7 @@ For the history of why some outputs differ, [`docs/history`](../../../docs/histo
    | `changefreq` expected `ChangeFreq` | `ChangeFreq::Weekly` or `.parse()` |
    | `io::Error` vs `SsgError` | `SsgError` converts into `io::Error` with `?` |
    | JavaScript: `null pointer passed to rust` | WASM handles are consumed |
+   | `E0659`, "`image_sized` is ambiguous" (or `script_deferred`, or another helper's name) | a minor version added a constructor to `molt::prelude`, and a helper of yours with that name arrives through a second glob import: import yours by name (2.0.2 to 2.1.0) |
 
    Never "fix" an error by constructing `Node::Text` another way. If you were building text
    nodes by hand, use `Node::text`; if you really meant raw markup, use `Node::raw` and write a
@@ -57,7 +58,12 @@ For the history of why some outputs differ, [`docs/history`](../../../docs/histo
    - **Whitespace-only** differences: check that `render_pretty` vs `render` was not swapped
      by one of your edits.
 
-6. **Run the project's own tests**, plus `cargo clippy` if it uses it. Then re-read the
+6. **Run the project's own tests**, plus `cargo clippy` if it uses it, in a debug build:
+   `debug_assert_accessible` is compiled out of `--release`, so steps 2 and 5 never ran it. A
+   panic that starts `accessibility audit found` is a tree the audit now reads differently;
+   the table "`accessibility::audit`: what it reports" of the version's section in
+   `MIGRATION.md` says which rows changed, and a row there is a defect to fix in the page, not
+   an assertion to remove. Then re-read the
    `raw_text`/`Node::raw`/`Attribute::raw` calls in your code (`grep`): each should have a
    comment, and none should carry user data. This is a good moment to replace
    `script().raw_text(json)` for JSON-LD with `seo::json_ld(json)`.

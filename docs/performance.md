@@ -5,7 +5,8 @@
 Molt builds an HTML string. Whether the page then loads fast depends mostly on what you send
 along with it: stylesheets, fonts, scripts and the headers they travel with. This page lists
 what the official site, <https://www.molt-framework.io>, ran into, and which Molt helper
-removes each trap.
+removes each trap. The last two items are not from the site: they are how the platform behaves,
+and say so.
 
 **How to read the evidence.** Every claim below says where it comes from. *Reported* means the
 site's author measured it and wrote it down (the friction log kept in the site's repository,
@@ -110,6 +111,37 @@ let css = site.copy_asset_hashed("static/css/site.css", "css")?;
 let head = [preload_font(&font), stylesheet(&css)];
 # let _ = head;
 # Ok::<(), molt::ssg::SsgError>(())
+```
+
+### 7. Do not let a script hold the page up
+
+Not from the site's log (web platform; not tested here). A `<script src>` stops the parser
+where it stands until the file has been fetched and run, and everything below it waits.
+`script_deferred` writes `defer`: the file is fetched while the page is read and runs once the
+document has been parsed, in the order the scripts appear. The theme script of item 5 is the
+exception, since it has to run before the first paint, which is why it is inline.
+
+### 8. Give every image its size
+
+Not from the site's log either (web platform; not tested here). Until an image arrives the
+browser does not know how tall it is, so what is below it moves when it does, and that movement
+is what Cumulative Layout Shift counts. `image_sized` writes `width` and `height`, from which
+the browser works out the proportions and keeps the place. Add `loading="lazy"` to an image
+below the first screen, and not to the largest one on it. *Run:*
+
+```rust
+use molt::prelude::*;
+
+let app = script_deferred("/js/app.js");
+let hero = image_sized("/hero.webp", "A rider at dawn", 1200, 630);
+let map = image_sized("/map.webp", "The route", 800, 600).attr("loading", "lazy");
+
+assert_eq!(app.render(), r#"<script src="/js/app.js" defer></script>"#);
+assert_eq!(
+    hero.render(),
+    r#"<img src="/hero.webp" alt="A rider at dawn" width="1200" height="630">"#
+);
+assert!(map.render().ends_with(r#"height="600" loading="lazy">"#));
 ```
 
 ## Measuring it

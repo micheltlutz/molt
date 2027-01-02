@@ -13,8 +13,9 @@ fixtures in `tests/fixtures/`, and a change that alters the output for valid inp
 `cargo test --test golden`: it is either wrong or deliberate. Where behaviour is unsafe or
 wrong, fix it; do not preserve a bug for the sake of an old output. Three things make such a
 change complete, and one that skips them is not: a test that asserts the rendered string;
-an entry in `CHANGELOG.md` (under *Security* or *Breaking*); and a row in `MIGRATION.md`'s
-*Output changes* table, so that someone upgrading can find it in their own output.
+an entry in `CHANGELOG.md` (under *Security*, *Fixed* or *Breaking*, whichever it is); and a
+row in `MIGRATION.md`'s *Output changes* table, so that someone upgrading can find it in their
+own output.
 
 Molt began as a port of a Swift library, Winged-Swift, which is to be discontinued after Molt
 1.0.0. What that history explains, and where each deliberate difference came from, is kept in
@@ -89,7 +90,8 @@ The knowledge base is in `.claude/skills/`:
 
 Each lesson names its guard, and `./scripts/check-knowledge-base.sh` (part of `verify.sh`)
 fails when a guard disappears, when a link in `.claude/` breaks, when a rule's `paths:`
-matches no tracked file, or when a rule, command or agent is missing from the tables above.
+matches no tracked file, when a rule, command or agent is missing from the tables above, or
+when code, a test or a script names `docs/history` or the library Molt was ported from.
 When you learn something the hard way, add a lesson and its guard (`/lesson`).
 
 ## Commands

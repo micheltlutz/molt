@@ -50,7 +50,8 @@ crate-type = ["cdylib", "rlib"]
 default = ["ssg"]
 # Static site generation. Pulls in std::fs; compiled out on wasm32 regardless.
 ssg = []
-# WebAssembly bindings. Gated on the feature, never on target_arch — see docs/history/PORTING.md.
+# WebAssembly bindings. Gated on the feature, never on target_arch, so the native tests
+# exercise them.
 wasm = ["dep:wasm-bindgen"]
 # Parallel bulk generation (implies `ssg`: it only parallelises `generate_multiple`).
 # Sound only because the node tree is Send + Sync.

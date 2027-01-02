@@ -19,8 +19,10 @@ paths:
   a release that changes them, run its `scripts/sync-references.sh <tag>` and raise its version.
 - `docs/tag-catalog.md` is generated. Run `./scripts/generate-tag-catalog.sh`; never edit
   it.
-- `docs/history/` is where the Swift origin lives. Nothing in `src/`, `tests/` or `scripts/`
-  refers to it, and a new mention of Winged-Swift goes there and nowhere else.
+- `docs/history/` is where the Swift origin lives. Nothing in `src/`, `tests/`, `benches/`,
+  `examples/`, `fuzz/` or `scripts/` refers to it, and a new mention of Winged-Swift goes there
+  and nowhere else. The directory is left out of the published crate, so a pointer to it from
+  rustdoc leads nowhere on docs.rs; `./scripts/check-knowledge-base.sh` fails on one (L52).
 - `.claude/skills/molt/references/lessons-learned.md` is the most useful file in the
   repository. Every lesson is *symptom → cause → rule → guard*, and the **Guard** line names
   the tests or files that enforce it. `./scripts/check-knowledge-base.sh` fails when a

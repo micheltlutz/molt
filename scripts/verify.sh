@@ -32,6 +32,18 @@ run() {
 cd "$(dirname "$0")/.."
 
 step "1/8  Build"
+# `cargo package` and `cargo publish --dry-run` build the packaged copy of the crate into this
+# same target directory, and cargo then takes that copy for the library: its record of what the
+# library was built from names target/package/.../src, so an edit under src/ is not seen, and
+# every test that links the default-feature library, the golden ones included, runs the
+# packaged code and passes (L51). The record is found by what it names, and the package is
+# built again from src/. The directory is the one cargo will use: its own, or the caller's.
+STALE=$(find "${CARGO_TARGET_DIR:-target}" -type f -path '*/.fingerprint/molt-framework-*' \
+  -name 'dep-*' -exec grep -l 'package/molt-framework-' {} + 2>/dev/null || true)
+if [ -n "$STALE" ]; then
+  printf '  note  the build cache held the packaged copy of the crate, not src/; rebuilding\n'
+  run "cargo clean -p molt-framework" cargo clean -p molt-framework
+fi
 run "cargo build --all-features" cargo build --all-features
 run "cargo build --no-default-features" cargo build --no-default-features
 run "wasm32 target" cargo build --features wasm --target wasm32-unknown-unknown

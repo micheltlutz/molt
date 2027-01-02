@@ -588,8 +588,9 @@ impl Element {
     ///
     /// A page with `script-src 'self'` and no `'unsafe-inline'` still runs an inline script
     /// whose hash is listed in the policy, and the same goes for `style-src`. Put the result
-    /// in single quotes there: `script-src 'self' 'sha256-…'`. Without the quotes it is also
-    /// the value of an `integrity` attribute.
+    /// in single quotes there: `script-src 'self' 'sha256-…'`. It is not the value for an
+    /// `integrity` attribute, which is the hash of a file's bytes as they are served, line
+    /// endings included.
     ///
     /// The hash covers the content **as it is written into the page**: text set with
     /// [`Self::text`] is hashed after escaping, and [`Self::raw_text`] as it is. The child
@@ -600,6 +601,11 @@ impl Element {
     /// [`RenderOptions::with_max_depth`], which write an element child differently. The
     /// usual element, a single text, renders the same in all of them. Change one byte and
     /// the hash changes, which is the point. The tag is matched without regard to case.
+    ///
+    /// Line endings are the one place where the hash is not of the bytes on the page: an HTML
+    /// parser reads a CR LF, and a CR on its own, as one LF, and the browser hashes what it
+    /// parsed. So a script kept in a file with Windows line endings has the hash of the same
+    /// script with `\n`.
     ///
     /// # Examples
     /// ```
@@ -626,6 +632,11 @@ impl Element {
             body.push_str(content);
         }
         crate::core::node::write_raw_text_children(&self.children, &mut body);
+        // The parser turns a CR LF, and a CR on its own, into one LF before it reads anything
+        // else, so the text the browser hashes has no CR in it.
+        if body.contains('\r') {
+            body = body.replace("\r\n", "\n").replace('\r', "\n");
+        }
         let digest = crate::core::digest::sha256(body.as_bytes());
         Some(format!("sha256-{}", crate::core::digest::base64(&digest)))
     }
@@ -989,6 +1000,45 @@ mod tests {
         assert_eq!(
             Element::new("SCRIPT").raw_text("a();").csp_hash(),
             script().raw_text("a();").csp_hash()
+        );
+    }
+
+    /// The parser reads a CR LF, and a CR on its own, as one LF before it reads anything else,
+    /// so the text the browser hashes has no CR in it. A script kept in a file with Windows
+    /// line endings got a hash the browser refused.
+    #[test]
+    fn csp_hash_reads_line_endings_as_the_parser_does() {
+        // Reference value from Python's hashlib, over the text with `\n` only.
+        let expected = Some("sha256-wZzqGZdDXVLhwqDpGcWPuadJsxcCe6IEECzZ2qHiUtI=");
+        for source in [
+            "let a = 1;\nlet b = 2;\n",
+            "let a = 1;\r\nlet b = 2;\r\n",
+            "let a = 1;\rlet b = 2;\r",
+            "let a = 1;\r\nlet b = 2;\r",
+        ] {
+            assert_eq!(
+                script().raw_text(source).csp_hash().as_deref(),
+                expected,
+                "{source:?}"
+            );
+        }
+        // A CR LF is one line ending, not two.
+        assert_ne!(
+            script().raw_text("a\r\nb").csp_hash(),
+            script().raw_text("a\n\nb").csp_hash()
+        );
+        // Only the hash follows the parser: the page is written as it was given.
+        assert_eq!(
+            script().raw_text("a\r\nb").render(),
+            "<script>a\r\nb</script>"
+        );
+        // In a child node as in the element's own text.
+        assert_eq!(
+            crate::elements::style()
+                .child(Node::raw("a{color:red}\r\nb{color:blue}"))
+                .csp_hash()
+                .as_deref(),
+            Some("sha256-B+0ac/3Csh9FlHlloRR62r26yeqhrAOfYf/ykBEBIDY=")
         );
     }
 

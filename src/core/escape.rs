@@ -1,8 +1,7 @@
 //! HTML and XML escaping.
 //!
 //! There are three distinct HTML/XML escapers and the golden fixtures depend on the differences
-//! between them. (The original spec, `docs/history/MOLT_SPEC.md` §3.3, shows only one;
-//! following it would change the output.)
+//! between them. One escaper for all three would change the output.
 //!
 //! | function | escapes | notes |
 //! | --- | --- | --- |

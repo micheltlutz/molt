@@ -1,11 +1,11 @@
 //! WebAssembly bindings.
 //!
-//! # Why this does not follow `docs/history/MOLT_SPEC.md` §4.1
+//! # Handles over the real tree
 //!
-//! The spec's `WasmDocument` holds `body_nodes: Vec<String>`: it renders each node to a
-//! string on insertion and concatenates at the end. That throws the tree away, so
-//! `render_pretty()` becomes impossible, nothing can be modified after insertion, and the
-//! API is limited to the two element types the spec hard-codes.
+//! A binding could hold a document as a list of strings, rendering each node when it is
+//! inserted and concatenating at the end. That throws the tree away: a pretty render becomes
+//! impossible, nothing can be modified after insertion, and the API is limited to the element
+//! types it hard-codes.
 //!
 //! These bindings wrap the real [`Element`] and [`Document`] behind opaque handles instead.
 //! JavaScript therefore drives the *same* renderer as Rust does, which is what lets

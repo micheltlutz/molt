@@ -81,12 +81,15 @@ lembra de aplicá-la.
   nunca "consertado".
 - Atributos de URL (`href`, `src`, `action`, `srcset`, …) que resolvem para `javascript:`,
   `vbscript:` ou `data:text/html` são escritos como `#`, inclusive quando disfarçados com
-  referências de caractere. `srcdoc` nunca é escrito com um valor que você não garantiu.
+  referências de caractere, e também um documento `data:` onde um `<iframe>` ou um `<use>` de
+  SVG o carregaria. `srcdoc` nunca é escrito com um valor que você não garantiu.
 - JSON dentro de `<script>` passa por um escapador próprio, então um `</script>` em um valor
   não consegue fechar o elemento.
 - `raw_text`, `Node::raw`, `Attribute::raw` e `trusted_url` são as únicas formas de contornar
   qualquer uma dessas proteções. Têm nomes próprios para que uma auditoria seja um único
-  `grep`.
+  `grep`, que precisa conhecer as outras grafias: `raw(…)` dentro de `html!`, e `rawText`,
+  `rawChild` e `trustedUrl` no JavaScript
+  (`grep -rnE 'raw_text|raw\(|trusted_url|rawText|rawChild|trustedUrl'`).
 - `unsafe_code = "forbid"`, `cargo deny` sobre o grafo de dependências, quatro alvos de fuzzing
   agendados para rodar toda noite e um [`SECURITY.md`](../../SECURITY.md) (em inglês) que
   mapeia cada garantia no OWASP Top 10.
@@ -224,8 +227,9 @@ por exemplo) é bem-vinda como projeto separado que dependa desta; veja o
 - **Trait `Layout`**: estruturas de página reutilizáveis
 - **SEO**: Open Graph, Twitter Cards, o bloco `<meta>` comum e um `SeoBuilder` com links
   canonical e `hreflang`, locales, tamanho e alt da imagem, `theme-color` e `robots`
-- **Acessibilidade**: helpers de ARIA e uma auditoria que encontra imagens sem `alt`, botões
-  sem nome acessível e iframes sem título
+- **Acessibilidade**: helpers de ARIA e uma auditoria de um componente ou da página inteira:
+  imagens sem `alt`, botões, links e campos sem nome acessível, página sem idioma ou sem
+  título, `label` que não aponta para nada. Cada achado diz a qual critério da WCAG serve
 - **Sitemaps e RSS 2.0**: as entradas do sitemap podem listar alternativas `hreflang`
 - **Geração de site estático**: gravação atômica, cópia de arquivos e de diretórios, nomes de
   arquivo com hash do conteúdo, um `clean()` que só esvazia um diretório que o Molt criou e

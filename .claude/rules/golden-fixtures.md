@@ -24,9 +24,9 @@ the output byte for byte. `tests/golden.rs` builds them and compares; `verify.sh
 - Regenerating (`MOLT_UPDATE_FIXTURES=1 cargo test --test golden`) is an "ask every time"
   action: name it, wait for the yes, and do not generalise it to the next change.
 - A deliberate output change is complete only with all three: a test that asserts the new
-  rendered string, a `CHANGELOG.md` entry under *Security* or *Breaking*, and a row in the
-  *Output changes* table of `MIGRATION.md`, so someone upgrading can find it in their own
-  output.
+  rendered string, a `CHANGELOG.md` entry under *Security*, *Fixed* or *Breaking* (whichever
+  the change is: a corrected bug is not a break), and a row in the *Output changes* table of
+  `MIGRATION.md`, so someone upgrading can find it in their own output.
 - Say so in the PR. A fixture diff is the only place a markup change is visible to a
   reviewer, so the explanation is the review.
 - When a fixture-encoded rule conflicts with a security fix, propose the contextual option

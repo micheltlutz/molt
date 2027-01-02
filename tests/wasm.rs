@@ -46,7 +46,7 @@ fn raw_text_is_not_escaped_across_the_boundary() {
     );
 }
 
-/// The capability the spec's string-accumulating design would have made impossible.
+/// What a binding that kept rendered strings instead of the tree could not do.
 #[wasm_bindgen_test]
 fn pretty_printing_works_from_javascript() {
     let rendered = element("div")

@@ -161,6 +161,50 @@ fn auditing_a_very_deep_tree_does_not_abort() {
     assert!(!node.is_empty());
 }
 
+/// The page audit walks the same trees, and it borrows the document instead of cloning it.
+#[test]
+fn auditing_a_document_with_a_very_deep_body_does_not_abort() {
+    use molt::Document;
+    use molt::accessibility::{A11yRule, audit_document};
+
+    let mut node = Node::from(img().attr("src", "/a.png"));
+    for _ in 0..VERY_DEEP {
+        node = Node::from(div().child(node));
+    }
+    let page = Document::new(Some("en"))
+        .head_children([title().text("Deep")])
+        .body_children([node]);
+
+    let issues = audit_document(&page);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].rule, A11yRule::ImageAlt);
+}
+
+/// Each link needs to know whether anything below it is a name. Asking each one in turn would
+/// walk the rest of the chain every time, which is ten thousand million steps here; the audit
+/// learns it on the way back up, once. No clock is read: a walk that went back to asking each
+/// link would not fail this test, it would not finish it.
+#[test]
+fn auditing_a_chain_of_nameless_links_reports_each_one() {
+    use molt::accessibility::{A11yRule, audit};
+
+    let mut node = Node::from(span());
+    for _ in 0..VERY_DEEP {
+        node = Node::from(link_to("/x").child(node));
+    }
+
+    let issues = audit(&node);
+    assert_eq!(issues.len(), VERY_DEEP);
+    assert!(issues.iter().all(|issue| issue.rule == A11yRule::LinkName));
+
+    // One word at the bottom names every link above it.
+    let mut named = Node::from(span().text("Home"));
+    for _ in 0..VERY_DEEP {
+        named = Node::from(link_to("/x").child(named));
+    }
+    assert_eq!(audit(&named), Vec::new());
+}
+
 #[test]
 fn a_chain_of_empty_fragments_is_empty_without_recursing() {
     let mut node = Node::text("");
