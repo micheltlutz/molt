@@ -7,6 +7,33 @@ use crate::core::escape::escape_xml;
 use crate::core::url_policy::is_http_url;
 
 /// One entry in a feed.
+///
+/// # The description is HTML to the reader
+///
+/// Every field is escaped for XML, which is what makes the feed well-formed. That is the only
+/// escaping there is, and for `description` it is one layer short of text: RSS 2.0 lets a
+/// description carry markup, so a feed reader decodes the XML and reads the result as HTML.
+/// `<b>` in a description is bold in the reader, and text that came from a visitor is markup
+/// there. When the description is text and not markup you wrote, escape it as text first:
+///
+/// ```
+/// use molt::core::escape::escape_text;
+/// use molt::feed::{RssGenerator, RssItem};
+///
+/// let comment = "1 < 2 <img src=x onerror=alert(1)>";
+/// let item = RssItem::new(
+///     "A comment",
+///     "https://example.com/p/1",
+///     escape_text(comment),
+///     "Tue, 11 Aug 2026 10:00:00 +0000",
+/// );
+/// let xml = RssGenerator::new("Blog", "https://example.com", "Posts").generate(&[item]);
+///
+/// // What the reader decodes is `1 &lt; 2 &lt;img …&gt;`, which it shows as the text typed.
+/// assert!(xml.contains(
+///     "<description>1 &amp;lt; 2 &amp;lt;img src=x onerror=alert(1)&amp;gt;</description>"
+/// ));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RssItem {
@@ -14,7 +41,8 @@ pub struct RssItem {
     pub title: String,
     /// The item's canonical URL.
     pub link: String,
-    /// A summary or the full content.
+    /// A summary or the full content, which a feed reader reads as HTML (see the type's
+    /// documentation).
     pub description: String,
     /// An RFC 822 date, e.g. `Tue, 11 Aug 2026 10:00:00 +0000`.
     pub pub_date: String,
@@ -92,7 +120,8 @@ pub struct RssGenerator {
     pub title: String,
     /// The channel's site URL.
     pub link: String,
-    /// What the channel is about.
+    /// What the channel is about. A feed reader may read it as HTML, like
+    /// [`RssItem::description`].
     pub description: String,
     /// An RFC 5646 language tag.
     pub language: Option<String>,
@@ -105,6 +134,9 @@ pub struct RssGenerator {
     /// Renders as `<webMaster>`. The camelCase spelling is the RSS specification's, not a
     /// style slip. Do not "fix" it.
     pub webmaster: Option<String>,
+    /// Where the feed itself is published, for its `<atom:link rel="self">`. When `None` it
+    /// is taken to be `feed.xml` under [`Self::link`].
+    pub self_link: Option<String>,
 }
 
 impl RssGenerator {
@@ -122,6 +154,7 @@ impl RssGenerator {
             copyright: None,
             managing_editor: None,
             webmaster: None,
+            self_link: None,
         }
     }
 
@@ -153,6 +186,30 @@ impl RssGenerator {
         self
     }
 
+    /// Says where the feed is published, for its `<atom:link rel="self">`.
+    ///
+    /// A reader uses the self link to find the feed again when it was handed a copy. Without
+    /// this call the generator assumes `feed.xml` directly under the channel link, which is
+    /// wrong for a feed saved anywhere else (`/blog/rss.xml`). A value that is not an absolute
+    /// `http(s)` URL is not written, and nothing is guessed in its place.
+    ///
+    /// # Examples
+    /// ```
+    /// use molt::feed::RssGenerator;
+    ///
+    /// let xml = RssGenerator::new("Blog", "https://example.com/", "Posts")
+    ///     .self_link("https://example.com/blog/rss.xml")
+    ///     .generate(&[]);
+    /// assert!(xml.contains(
+    ///     r#"<atom:link href="https://example.com/blog/rss.xml" rel="self" type="application/rss+xml" />"#
+    /// ));
+    /// ```
+    #[must_use]
+    pub fn self_link(mut self, url: impl Into<String>) -> Self {
+        self.self_link = Some(url.into());
+        self
+    }
+
     /// Renders the feed.
     #[must_use]
     pub fn generate(&self, items: &[RssItem]) -> String {
@@ -174,10 +231,18 @@ impl RssGenerator {
             "    <description>{}</description>",
             escape_xml(&self.description)
         );
-        if linkable {
+        let self_link = match &self.self_link {
+            Some(url) => is_http_url(url).then(|| escape_xml(url).into_owned()),
+            // One slash before the name, however the site link ends. A link that was only a
+            // scheme and slashes has no site left to put it after.
+            None => Some(link.trim_end_matches('/'))
+                .filter(|site| is_http_url(site))
+                .map(|site| format!("{site}/feed.xml")),
+        };
+        if let Some(href) = self_link {
             let _ = writeln!(
                 xml,
-                "    <atom:link href=\"{link}/feed.xml\" rel=\"self\" type=\"application/rss+xml\" />"
+                "    <atom:link href=\"{href}\" rel=\"self\" type=\"application/rss+xml\" />"
             );
         }
 
@@ -248,6 +313,61 @@ mod tests {
 
     fn channel() -> RssGenerator {
         RssGenerator::new("RideKeeper", "https://ridekeeper.example", "Release notes")
+    }
+
+    /// The self link is the channel link and `/feed.xml`. A link given with its trailing
+    /// slash used to make `https://ridekeeper.example//feed.xml`, which is another URL.
+    #[test]
+    fn the_self_link_has_one_slash_before_the_file_name() {
+        for link in [
+            "https://ridekeeper.example",
+            "https://ridekeeper.example/",
+            "https://ridekeeper.example//",
+            "https://ridekeeper.example/blog/",
+        ] {
+            let xml = RssGenerator::new("T", link, "D").generate(&[]);
+            let site = link.trim_end_matches('/');
+            assert!(
+                xml.contains(&format!(
+                    "<atom:link href=\"{site}/feed.xml\" rel=\"self\" \
+                     type=\"application/rss+xml\" />"
+                )),
+                "{link}: {xml}"
+            );
+            // The channel link itself is written as it was given.
+            assert!(xml.contains(&format!("<link>{link}</link>")), "{link}");
+        }
+    }
+
+    /// A link that is only a scheme and slashes names no site, so there is nothing to put the
+    /// file name after: trimming it would leave `https:/feed.xml`.
+    #[test]
+    fn a_link_with_no_host_gets_no_self_link() {
+        for link in ["https:///", "http:////"] {
+            let xml = RssGenerator::new("T", link, "D").generate(&[]);
+            assert!(!xml.contains("atom:link"), "{link}: {xml}");
+        }
+    }
+
+    #[test]
+    fn the_self_link_can_be_said_instead_of_guessed() {
+        let xml = channel()
+            .self_link("https://ridekeeper.example/blog/rss.xml?a=1&b=2")
+            .generate(&[]);
+        assert!(
+            xml.contains(
+                "<atom:link href=\"https://ridekeeper.example/blog/rss.xml?a=1&amp;b=2\" \
+                 rel=\"self\" type=\"application/rss+xml\" />"
+            ),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("atom:link").count(), 1, "{xml}");
+
+        // Not an absolute http(s) URL: left out, and not replaced by a guess.
+        for bad in ["javascript:alert(1)", "/feed.xml", "\" onload=\"x"] {
+            let xml = channel().self_link(bad).generate(&[]);
+            assert!(!xml.contains("atom:link"), "{bad}: {xml}");
+        }
     }
 
     #[test]
