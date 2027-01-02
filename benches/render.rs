@@ -1,6 +1,6 @@
 //! Render benchmarks.
 //!
-//! Phase 6 of `docs/history/MOLT_SPEC.md` §7: 10,000 nodes, compact and pretty.
+//! The headline case is a tree of 10,000 nodes, rendered compact and pretty.
 //!
 //! The bench profile is `opt-level = 3` (see `Cargo.toml`); the release profile is tuned for
 //! WASM size and would measure the wrong thing. Routines that consume a tree use
@@ -18,7 +18,7 @@ use std::hint::black_box;
 use molt::Document;
 use molt::prelude::*;
 
-/// 10,000 sibling list items — the spec's headline number.
+/// A list of `count` sibling items; 10,000 of them is the headline number.
 fn wide_tree(count: usize) -> Element {
     ul().children_from((0..count).map(|i| li().add_class("item").text(format!("Item {i}"))))
 }

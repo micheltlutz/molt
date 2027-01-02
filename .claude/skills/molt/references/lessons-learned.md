@@ -576,6 +576,27 @@ act of marking and left the marker's name an ordinary path.
   `copy_dir_leaves_the_marker_of_its_source_behind`,
   `a_marker_that_is_not_a_file_does_not_hand_a_directory_over`
 
+### L50. "Not found" is an answer about a path, and the question was about a directory
+
+(`src/ssg.rs`, the security audit before 2.1.0)
+
+L47 lets the first write mark a directory that was missing or empty. An audit spelled the
+output directory `project/site/../public`, with `site` absent and `public` holding someone's
+files. The system reports such a path as not found, because it cannot walk through `site`;
+`is_missing_or_empty` took that for "missing"; `create_dir_all` then made `site`, the path now
+named the full `public`, and the marker went into it. Under its plain name `clean()` would
+have emptied it.
+
+- **Rule.** An error from the filesystem describes the path you gave, not the thing you meant.
+  Before acting on "missing", make the path exist and put the question to the thing itself.
+- **Rule.** A guard proven on plain paths is tested with the other spellings of the same
+  place, and here that is `..` through a component that is not there. (A symbolic link on the
+  way is another, and was tried by hand in the review: a link to a full or an empty directory,
+  and a dangling one, left no marker where there were files. No test keeps it.)
+- **Rule.** Keep the cheap question for the common case, and repeat it only where the proof is
+  about to be written.
+- **Guard.** `a_directory_reached_through_a_missing_component_is_not_marked`
+
 ## Process lessons
 
 ### L17. Chain commands with `&&` when a failure must stop the chain
@@ -850,3 +871,50 @@ branch that is gone, so the name resolved to a commit two months old.
   that its target is still there.
 - **Guard.** `.claude/rules/git-workflow.md`, `.github/dependabot.yml`,
   `.github/workflows/ci.yml`
+
+### L51. `cargo package` leaves its own copy where cargo looks for the library
+
+(`scripts/verify.sh`, `.claude/commands/release.md`)
+
+A test added to `tests/performance.rs` did not compile: "no `audit_document` in
+`accessibility`", for a function that was in `src/accessibility.rs` and passed its unit tests.
+`cargo build` called the library `Fresh`. The release of 2.0.2 had ended, four days earlier,
+with `cargo publish --dry-run`, which builds the packaged copy under `target/package/` into
+the same target directory. Cargo gives that build the identity of the checkout's own, so its
+record of what the library was built from named `target/package/molt-framework-2.0.2/src`,
+files nobody edits. Every test that links the default-feature library (the integration tests,
+the golden ones, the doc tests) ran the packaged code, and passed.
+
+- **Rule.** Package into a target directory of its own: `cargo publish --dry-run --target-dir
+  <dir>`, `cargo package --target-dir <dir>`. Run that way, the checkout's cache is untouched.
+- **Rule.** A test result is about the binary that ran. When an error contradicts the source
+  in front of you, ask what was compiled (`cargo build -v` says `Fresh`, or `Dirty` and why)
+  before doubting the code.
+- **Rule.** A green suite proves nothing about an edit the build did not see. `verify.sh`
+  looks for the packaged copy in the build records before it builds, and rebuilds the package
+  from `src/` when it finds it.
+- **Guard.** `scripts/verify.sh`, `.claude/commands/release.md`
+
+### L52. A rule that only prose states is already broken
+
+(`scripts/check-knowledge-base.sh`, `.claude/rules/docs.md`)
+
+`AGENTS.md` and the docs rule both said that nothing in the code refers to `docs/history/`.
+Four files did: the module docs of `molt::wasm` and `molt::core::escape`, the docs of
+`SeoBuilder` and the benchmark, each sending the reader to a section of the original
+specification. The directory is excluded from the package, so on docs.rs three of those
+pointers led to a file the reader does not have. Nobody broke the rule afterwards: the commit
+that moved the documents there rewrote the four pointers to the new path, and the sentence
+that said "nothing refers to it" was written without being asked of the tree.
+
+- **Rule.** A sentence of the form "nothing in X does Y" is a search. Write the search into a
+  script that `verify.sh` runs, in the same change as the sentence.
+- **Rule.** A comment that explains a choice by pointing at a document says the reason in its
+  own words too. The pointer can rot or be left out of the package; the reason cannot.
+- **Rule.** Make the search as wide as the sentence, and say what it cannot see. The first
+  version looked for the directory's path; a review found it blind to the documents' own
+  names and to another case, and found two comments that said only "the spec", which no
+  search finds and a reader did.
+- **Rule.** A check that greps for a string keeps that string out of itself (here each name
+  is put together from halves), or it finds its own source and fails for ever.
+- **Guard.** `scripts/check-knowledge-base.sh`

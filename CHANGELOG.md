@@ -11,6 +11,173 @@ and are a different version line.
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
+Adds a page-wide accessibility audit and two helpers, and fixes what a review of 2.0.2 found,
+four of the fixes under *Security*: upgrade. No public item was removed or changed. The
+rendered output changes only for the inputs listed in [`MIGRATION.md`](MIGRATION.md), and the
+four golden fixtures are unchanged.
+
+### Security
+
+Found in an audit of the output surface of 2.0.2 and in the review of its fixes. Nothing gets
+past the escapers: each entry is a URL or a path the policy should have refused and did not.
+Each fix changes what is written for the input it names and nothing else: the four golden
+fixtures are unchanged. The rows a site can find in its own output are in
+[`MIGRATION.md`](MIGRATION.md).
+
+- `StaticSiteGenerator` no longer marks a directory that already had files when the output
+  directory is spelled through a component that does not exist yet. With
+  `StaticSiteGenerator::new("site/../public")`, `site` absent and `public` holding someone's
+  files, the system reports the path as not found; the first write took that for a missing
+  directory, created `site`, and left `.molt-output` in `public`, which `clean()` then
+  accepts under its plain name. The question is now asked again once the path exists. A
+  build that spells its output directory this way should look for a `.molt-output` in a
+  directory Molt did not create, and delete it.
+- A `data:` URL in the `href` or `xlink:href` of an SVG `<use>` is written as `#`, whatever
+  its media type. `<use>` copies the element the URL names into the page's own tree, handlers
+  and links included, so `Element::new("use").attr("href", untrusted)` let `untrusted` bring
+  markup into the page in an engine that loads `data:` there. A fragment (`#icon`) and a
+  sprite file (`/sprite.svg#icon`) are untouched.
+- The same URL no longer reaches that `href` through an SVG animation. In `values`, `to`,
+  `from` and `by` of `<set>` and the `<animate…>` elements, a `data:` URL that is not exactly
+  a raster image is written as `#`: `<set attributeName="href" to="data:…">` writes its value
+  into the `href` of the `<use>` it animates. A script URL there was already refused. A
+  `data:image/png` (or `jpeg`, `gif`, `webp`, `avif`, `bmp`), which an animated `<image>`
+  changes to, is written as before.
+- `imagesrcset`, the `srcset` of a `<link rel="preload">`, is checked like `srcset`: with a
+  `javascript:` or a `data:text/html` candidate in it the attribute is written as `#`. It is
+  an image fetch, so nothing ran; the two attributes now agree, and so does
+  `url_policy::is_blocked("imagesrcset", …)`.
+
+### Added
+
+- `image_sized(src, alt, width, height)` writes an `<img>` with its intrinsic size, so the
+  browser reserves the box before the file arrives and the page does not shift when it
+  loads. `image` is unchanged.
+- `script_deferred(src)` writes `<script src="…" defer>`: the file is fetched while the page
+  is read and run once it has been parsed, so the script does not hold the page up.
+  `script_src` is unchanged, and its docs now say that it stops the parser.
+- `RssGenerator::self_link(url)` says where the feed is published, for its
+  `<atom:link rel="self">`. Without it the generator still assumes `feed.xml` under the
+  channel link, which is wrong for a feed saved anywhere else. A value that is not an absolute
+  `http(s)` URL is not written.
+- `accessibility::audit_document(&Document)` audits a whole page, and borrows it where
+  `audit(&page.root().into())` copied it. It runs the rules of `audit` and the ones only a page
+  can decide: the page says its language (`Document::new(Some(..))` or a `lang` on `<html>`);
+  the `<head>` has a `<title>` with text; an `<input>`, a `<select>` or a `<textarea>` has a
+  label that is really there (an `id` counts only when a `<label for>` on the page points at
+  it); a `for`, an `aria-labelledby` or an `aria-describedby` names an id the page has, and
+  that id is on one element; a heading has text; an `<area href>` has an `alt`; the viewport
+  does not stop zoom (`user-scalable=no`, or a `maximum-scale` below 2); a link, a button, a
+  field or anything with a `tabindex` of 0 or more does not carry `aria-hidden="true"`, where
+  the keyboard would stop and a screen reader say nothing (one that cannot be reached is left
+  alone: `tabindex="-1"`, `disabled` on it or on a `<fieldset>` around it, `hidden` or `inert`
+  on it or around it). What is *under* a hidden element is not looked at for this, whatever it
+  says of itself: a closed dialog or menu is usually taken out of the page by the style sheet,
+  which a tree does not show. On a page that holds
+  raw markup (`Node::raw`, `raw_text`) the rules that say something is missing from the page
+  stand down, because the raw markup may be where it is.
+- `A11yIssue::rule`, an `A11yRule`: which check found the issue, with a stable name
+  (`as_str()`: `"image-alt"`, `"link-name"`, …) and the WCAG success criterion it serves
+  (`wcag()`: `"1.1.1"`). The name is what the rule prints as and what `str::parse` reads back
+  (`"link-name".parse::<A11yRule>()`, with `ParseA11yRuleError` for any other text), so a list
+  of rules to skip can come from a file. `A11yIssue` implements `Display`, one line for a
+  build log: `<img>: an image needs an alt attribute; … (image-alt, WCAG 1.1.1)`.
+- `Role` implements `AsRef<str>` and `Display`, so `nav().set_role(Role::Navigation)` compiles
+  without `.as_str()`.
+
+### Changed
+
+- Rendering is faster where there are many elements: `core::tags::is_void`, asked once for
+  every element written, scans the 13 void tags instead of binary-searching them. Measured
+  with criterion on the 2.0.2 tree, old and new run alternately, three rounds:
+  `phases/render/10000` 329–351 → 226–234 µs, `wide/compact/1000` 34.5–41.8 → 25.3–29.8 µs,
+  `wide/pretty/1000` 36.8–42.7 → 28.7–31.7 µs, `document/50-cards/compact` 5.59–5.93 →
+  4.00–4.31 µs. The output is the same bytes, and `VOID_TAGS` is still in alphabetical
+  order.
+
+### Fixed
+
+- `Element::csp_hash` hashes a CR LF, and a CR on its own, as one LF. An HTML parser
+  normalises line endings before it reads anything, and the browser hashes what it parsed, so
+  a script or a style sheet kept in a file with Windows line endings got a hash the browser
+  refused. The page is still written as it was given.
+- The feed's `<atom:link rel="self">` has one slash before `feed.xml` when the channel link
+  ends in `/`: `RssGenerator::new(_, "https://example.com/", _)` wrote
+  `https://example.com//feed.xml`. A channel link with no host (`https:///`) gets no self
+  link.
+- `seo::open_graph`, `seo::open_graph_article`, `seo::twitter_card` and `SeoBuilder::build` no
+  longer write `og:image`, `og:url` or `twitter:image` with an empty `content`. A builder on
+  which `image` or `url` was never called wrote `<meta property="og:image" content="">`, which
+  does not say "no image": it gives the empty string as its address. The tag is now left out,
+  as `keywords` already was, so the list those functions return is shorter by one for each.
+  The tags that describe the image go with it: `SeoBuilder::image_size` and `image_alt`
+  write `og:image:width`, `og:image:height`, `og:image:alt` and `twitter:image:alt` only when
+  `image` was called.
+- A sitemap priority of negative zero (`priority(-0.0)`, or the result of a calculation such
+  as `-0.0 * weight`) is written as `0.0`. It was inside the range as a number and was
+  written with its sign, `<priority>-0.0</priority>`.
+- `accessibility::audit` reported fields that need no label and missed names that are not
+  there. `debug_assert_accessible` follows it, so a debug build can now stop on a defect it
+  used to let through. No longer reported:
+  - `<input type="hidden">` (`hidden_input("_csrf", …)` was), `type="submit"` and
+    `type="reset"`, which the reader never meets or the browser names;
+  - an `<input>` inside a `<label>`;
+  - an `<input>`, a `<button>` or a link whose only name is a `title`;
+  - an `<a>` without `href`, which is not a link;
+  - a button with `aria-hidden="true"`, which is not announced;
+  - anything that is not written: what was given to a void or a self-closing element, and
+    everything under an unsafe tag name.
+
+  Now reported:
+  - a link or a button whose content says nothing: only an image with `alt=""` or with no
+    `alt`, only empty elements, an icon with no label, text under `aria-hidden="true"`, the
+    text of a `<style>`, a `<script>` or a `<template>`. Any child used to count as a name.
+    A custom element (`<app-icon>`), a `<slot>` and a `Node::Raw` still count, since what
+    they show cannot be read from the tree, and so does an element with a `title`;
+  - an `aria-label`, an `aria-labelledby` or a `title` that is empty or blank, and an `id`
+    that is empty, which is no id;
+  - `<input type="image">` without an `alt` (an `id` was enough) and `<input type="button">`
+    with an `id` and no `value`;
+  - a tag or an attribute name that is not in lower case: `Element::new("IMG")` without an
+    `alt` was not looked at.
+
+  A link under `aria-hidden="true"` with an element inside it is still accepted. Issues still
+  come in document order, and the five rules of `audit` are the same five: the new ones are in
+  `audit_document`, and cannot stop a build that does not call it. The wording of some
+  messages changed (an unlabelled input now reads "a field needs a label around it, one that
+  points at its id, or an aria-label"), and the `Debug` text that `debug_assert_accessible`
+  prints has the new `rule` field: tell findings apart by `A11yIssue::rule`, not by the
+  sentence.
+
+### Documentation
+
+- `RssItem` says which language its description is read in: a feed reader reads an RSS
+  `<description>` as HTML, so text that came from a visitor goes through `escape_text` first.
+  The output is unchanged; whether the field should be text by default is an open decision in
+  `SECURITY.md`.
+- The grep that finds the escape hatches names all their spellings: `raw(…)` inside `html!`
+  and `rawText`, `rawChild` and `trustedUrl` from JavaScript were missed by the one in the
+  README. `script()` and `style()` no longer say their content "is not escaped by default":
+  `text()` escapes there too, which breaks code and protects nothing.
+- `SECURITY.md` gives the whole reason a `data:` document in an `href` is left alone (in a
+  frame it does load, in an origin of its own), and its *Supported versions* no longer speaks
+  of 2.0.0 as still to come.
+- `Element::csp_hash` no longer says its result is also the value of an `integrity`
+  attribute: that one is the hash of a file's bytes as they are served. `seo::common` says
+  what it writes and in which order.
+- The docs of `molt::wasm`, `molt::core::escape` and `SeoBuilder` pointed at a file under
+  `docs/history/`, which is not in the published crate, so on docs.rs the pointer led nowhere.
+  Each now says what it meant in its own words, and `scripts/check-knowledge-base.sh` fails
+  when code, a test or a script names that directory.
+- `docs/performance.md` and its Portuguese version gain two items, a script that does not hold
+  the page up and an image with its size, each marked as how the platform behaves and not as
+  something the official site measured.
+- `scripts/verify.sh` rebuilds the crate when the build cache holds the copy that
+  `cargo package` or `cargo publish --dry-run` built: cargo takes that copy for the library,
+  and the tests then run code that is not the checkout's. Not in the published crate.
+
 ## [2.0.2] - 2026-12-29
 
 A security release: upgrade. No public item changed. The rendered output changes only for the

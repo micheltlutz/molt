@@ -125,7 +125,9 @@ From the Rust API Guidelines, as applied here:
   are queued in order onto a LIFO stack.
 - `HashMap` iteration order is not stable: never let it decide output order (attribute order
   is insertion order and `data_attrs` is sorted deterministically).
-- Sort-dependent data (`VOID_TAGS` is binary-searched) must stay sorted; add a test.
+- Data documented as sorted stays sorted, with a test, even when the code that reads it no
+  longer depends on the order (`VOID_TAGS`: `is_void` scans it since 2.1.0, and the slice is
+  public).
 
 ## 7. Concurrency and WASM
 

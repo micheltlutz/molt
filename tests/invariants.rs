@@ -634,6 +634,72 @@ fn a_frame_is_not_given_a_data_url_it_would_render_as_a_document() {
     );
 }
 
+/// A frame at least gives a `data:` document an origin of its own. An SVG `<use>` copies the
+/// element its URL names into the page's tree, and an animation writes its values into the
+/// `href` it animates, so there the document would be the page's own: no `data:` URL at all
+/// on a `<use>`, and none a browser renders as a document among an animation's values.
+#[test]
+fn a_data_document_does_not_reach_an_svg_href() {
+    // The element, the attribute, and what separates the items of its value, if it is a list.
+    const HREFS: &[(&str, &str, Option<char>)] = &[
+        ("use", "href", None),
+        ("USE", "HREF", None),
+        ("use", "xlink:href", None),
+        ("set", "to", Some(';')),
+        ("animate", "values", Some(';')),
+        ("animateTransform", "from", Some(';')),
+        ("ANIMATE", "by", Some(';')),
+    ];
+    let mut rng = Rng::new(0xA11C_E00E);
+    let (mut pictures, mut replaced) = (0, 0);
+    for round in 0..30_000 {
+        let mut value = String::new();
+        if rng.below(4) != 0 {
+            value.push_str(DATA_URL_PIECES[rng.below(4)]);
+        }
+        for _ in 0..=rng.below(4) {
+            value.push_str(DATA_URL_PIECES[rng.below(DATA_URL_PIECES.len())]);
+        }
+        let (tag, key, separator) = *rng.pick(HREFS);
+        let attribute = if round % 2 == 0 {
+            Attribute::new(key, &value)
+        } else {
+            Attribute::raw(key, value.clone())
+        };
+        let rendered = Element::new(tag).add_attribute(attribute).render();
+        let written = written_value(&rendered, key);
+        if written == "#" {
+            replaced += 1;
+        }
+        let decoded = browser_decode(written);
+        let items: Vec<&str> = match separator {
+            Some(separator) => decoded.split(separator).collect(),
+            None => vec![decoded.as_str()],
+        };
+        for item in items {
+            let seen_by_browser = browser_clean(item);
+            let Some(after_scheme) = seen_by_browser.strip_prefix("data:") else {
+                continue;
+            };
+            let media_type = after_scheme
+                .split([';', ','])
+                .next()
+                .unwrap_or(after_scheme)
+                .trim();
+            assert!(
+                separator.is_some() && !is_a_document_type(media_type),
+                "<{tag} {key}={value:?}> was written as {rendered:?}, where a browser reads {seen_by_browser:?}"
+            );
+            pictures += 1;
+        }
+    }
+    // Both outcomes have to happen, or the loop above proved nothing.
+    assert!(
+        pictures > 200 && replaced > 1_000,
+        "{pictures} data: URLs written, {replaced} replaced"
+    );
+}
+
 #[test]
 fn an_attribute_value_never_leaves_its_quotes() {
     let mut rng = Rng::new(0xA11C_E00A);

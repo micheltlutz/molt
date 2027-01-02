@@ -94,7 +94,27 @@ pub fn meta_http_equiv(http_equiv: &str, content: impl AsRef<str>) -> Element {
 /// Open Graph tags for a page.
 ///
 /// Emits `og:title`, `og:description`, `og:image`, `og:url`, `og:type` and, when supplied,
-/// `og:site_name` — in that order.
+/// `og:site_name` — in that order. An empty `image` or `url` writes no tag: `content=""`
+/// does not say "none", it gives the empty string as the address.
+///
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+/// use molt::seo::open_graph;
+///
+/// let tags = open_graph("Home", "A site", "", "https://example.com/", "website", None);
+/// let head: String = tags.iter().map(Render::render).collect();
+///
+/// assert_eq!(
+///     head,
+///     concat!(
+///         r#"<meta property="og:title" content="Home">"#,
+///         r#"<meta property="og:description" content="A site">"#,
+///         r#"<meta property="og:url" content="https://example.com/">"#,
+///         r#"<meta property="og:type" content="website">"#,
+///     )
+/// );
+/// ```
 #[must_use]
 pub fn open_graph(
     page_title: &str,
@@ -107,10 +127,16 @@ pub fn open_graph(
     let mut tags = vec![
         meta_property("og:title", page_title),
         meta_property("og:description", description),
-        meta_property("og:image", image),
-        meta_property("og:url", url),
-        meta_property("og:type", og_type),
     ];
+    // The guard lives here rather than in `SeoBuilder`, as the one for keywords does, so
+    // both entry points agree.
+    if !image.is_empty() {
+        tags.push(meta_property("og:image", image));
+    }
+    if !url.is_empty() {
+        tags.push(meta_property("og:url", url));
+    }
+    tags.push(meta_property("og:type", og_type));
     if let Some(site_name) = site_name {
         tags.push(meta_property("og:site_name", site_name));
     }
@@ -141,7 +167,21 @@ pub fn open_graph_article(
     tags
 }
 
-/// Twitter Card tags.
+/// Twitter Card tags: `twitter:card`, `twitter:title`, `twitter:description`, `twitter:image`
+/// and, when supplied, `twitter:site` and `twitter:creator`. An empty `image` writes no
+/// tag, as in [`open_graph`].
+///
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+/// use molt::seo::{DEFAULT_TWITTER_CARD, twitter_card};
+///
+/// let tags = twitter_card("Home", "A site", "/card.png", DEFAULT_TWITTER_CARD, None, None);
+/// let head: String = tags.iter().map(Render::render).collect();
+///
+/// assert!(head.starts_with(r#"<meta name="twitter:card" content="summary_large_image">"#));
+/// assert!(head.ends_with(r#"<meta name="twitter:image" content="/card.png">"#));
+/// ```
 #[must_use]
 pub fn twitter_card(
     page_title: &str,
@@ -155,8 +195,10 @@ pub fn twitter_card(
         meta_name("twitter:card", card),
         meta_name("twitter:title", page_title),
         meta_name("twitter:description", description),
-        meta_name("twitter:image", image),
     ];
+    if !image.is_empty() {
+        tags.push(meta_name("twitter:image", image));
+    }
     if let Some(site) = site {
         tags.push(meta_name("twitter:site", site));
     }
@@ -169,10 +211,20 @@ pub fn twitter_card(
 /// The common `<meta>` block: charset, viewport, description, robots, keywords, author —
 /// plus the `<title>`.
 ///
-/// # A bug fixed in the port
+/// In that order, with the `<title>` last. The charset is first because a browser looks for
+/// it in the first 1024 bytes of the page. An empty keyword list writes no tag.
 ///
-/// Emits a `<title>` element from `title`, followed by the charset, viewport, description and
-/// robots tags.
+/// # Examples
+/// ```
+/// use molt::prelude::*;
+/// use molt::seo::{DEFAULT_ROBOTS, DEFAULT_VIEWPORT, common};
+///
+/// let tags = common("Home", "A site", None, None, DEFAULT_VIEWPORT, DEFAULT_ROBOTS);
+/// let head: String = tags.iter().map(Render::render).collect();
+///
+/// assert!(head.starts_with(r#"<meta charset="UTF-8"><meta name="viewport""#));
+/// assert!(head.ends_with(r#"<meta name="robots" content="index, follow"><title>Home</title>"#));
+/// ```
 #[must_use]
 pub fn common(
     page_title: &str,
@@ -208,9 +260,7 @@ pub const DEFAULT_ROBOTS: &str = "index, follow";
 /// The default Twitter card type.
 pub const DEFAULT_TWITTER_CARD: &str = "summary_large_image";
 
-/// A fluent builder for a page's whole metadata block.
-///
-/// Implements `docs/history/MOLT_SPEC.md` §6 on top of the functions above.
+/// A fluent builder for a page's whole metadata block, on top of the functions above.
 ///
 /// # Examples
 /// ```
@@ -277,14 +327,15 @@ impl SeoBuilder {
         }
     }
 
-    /// Sets the preview image used by both Open Graph and Twitter.
+    /// Sets the preview image used by both Open Graph and Twitter. Without it neither
+    /// `og:image` nor `twitter:image` is written.
     #[must_use]
     pub fn image(mut self, image_url: impl Into<String>) -> Self {
         self.image = Some(image_url.into());
         self
     }
 
-    /// Sets the page URL, written as `og:url`.
+    /// Sets the page URL, written as `og:url`. Without it the tag is not written.
     ///
     /// This is not `<link rel="canonical">`; for that, see [`SeoBuilder::canonical`].
     #[must_use]
@@ -415,14 +466,16 @@ impl SeoBuilder {
         self
     }
 
-    /// Sets `og:image:width` and `og:image:height`, in pixels.
+    /// Sets `og:image:width` and `og:image:height`, in pixels. They describe the image set
+    /// with [`SeoBuilder::image`] and are not written without it.
     #[must_use]
     pub fn image_size(mut self, width: u32, height: u32) -> Self {
         self.image_size = Some((width, height));
         self
     }
 
-    /// Sets `og:image:alt` and `twitter:image:alt`.
+    /// Sets `og:image:alt` and `twitter:image:alt`. They describe the image set with
+    /// [`SeoBuilder::image`] and are not written without it.
     #[must_use]
     pub fn image_alt(mut self, alt: impl Into<String>) -> Self {
         self.image_alt = Some(alt.into());
@@ -446,9 +499,10 @@ impl SeoBuilder {
     /// Builds the tags: the common block, then Open Graph, then Twitter Cards.
     ///
     /// The order is fixed, and the golden fixture depends on it. A tag that needs a setter
-    /// (`canonical`, `alternate`, `theme_color`, `color_scheme`, the `og:locale` and
-    /// `og:image:*` tags, `twitter:image:alt`) is written only when that setter was called, so
-    /// a builder that never calls them produces what it always did:
+    /// (`canonical`, `alternate`, `theme_color`, `color_scheme`, `og:image`, `og:url`,
+    /// `twitter:image`, the `og:locale` and `og:image:*` tags, `twitter:image:alt`) is written
+    /// only when that setter was called, and the tags that describe the image only when there
+    /// is an image:
     ///
     /// 1. the common block, ending in `<title>`;
     /// 2. `canonical`, the `alternate` links, `theme-color`, `color-scheme`;
@@ -496,11 +550,14 @@ impl SeoBuilder {
             "website",
             self.site_name.as_deref(),
         ));
-        if let Some((width, height)) = self.image_size {
+        // The size and the alternative describe the image, and go where it goes: in Open Graph
+        // a structured property belongs to the `og:image` before it.
+        let has_image = !image.is_empty();
+        if let Some((width, height)) = self.image_size.filter(|_| has_image) {
             tags.push(meta_property("og:image:width", width.to_string()));
             tags.push(meta_property("og:image:height", height.to_string()));
         }
-        if let Some(alt) = &self.image_alt {
+        if let Some(alt) = self.image_alt.as_ref().filter(|_| has_image) {
             tags.push(meta_property("og:image:alt", alt));
         }
         if let Some(locale) = &self.locale {
@@ -517,7 +574,7 @@ impl SeoBuilder {
             self.twitter_site.as_deref(),
             self.twitter_creator.as_deref(),
         ));
-        if let Some(alt) = &self.image_alt {
+        if let Some(alt) = self.image_alt.as_ref().filter(|_| has_image) {
             tags.push(meta_name("twitter:image:alt", alt));
         }
         tags
@@ -574,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_builder_that_calls_no_new_setter_writes_exactly_what_it_always_did() {
+    fn a_tag_that_needs_a_setter_is_written_only_when_it_was_called() {
         let html = built(&SeoBuilder::new("T", "D").image("https://x.example/i.png"));
         for absent in [
             "canonical",
@@ -708,6 +765,62 @@ mod tests {
         ] {
             assert!(html.contains(property), "{property} missing");
         }
+    }
+
+    /// No image and no URL is not an image or a URL whose address is the empty string, which
+    /// is what `content=""` says.
+    #[test]
+    fn an_unset_image_or_url_emits_no_tag() {
+        // The size and the alternative describe an image, and go when there is none.
+        let html = built(
+            &SeoBuilder::new("T", "D")
+                .image_size(1200, 630)
+                .image_alt("A rider at dawn"),
+        );
+        for absent in ["og:image", "og:url", "twitter:image", r#"content="""#] {
+            assert!(!html.contains(absent), "{absent} in {html}");
+        }
+        let html = built(
+            &SeoBuilder::new("T", "D")
+                .image("/card.png")
+                .image_size(1200, 630)
+                .image_alt("A rider at dawn"),
+        );
+        for present in [
+            r#"<meta property="og:image" content="/card.png">"#,
+            r#"<meta property="og:image:width" content="1200">"#,
+            r#"<meta property="og:image:alt" content="A rider at dawn">"#,
+            r#"<meta name="twitter:image:alt" content="A rider at dawn">"#,
+        ] {
+            assert!(html.contains(present), "{present} not in {html}");
+        }
+
+        assert_eq!(
+            rendered(&open_graph("T", "D", "", "", "website", None)),
+            concat!(
+                r#"<meta property="og:title" content="T">"#,
+                r#"<meta property="og:description" content="D">"#,
+                r#"<meta property="og:type" content="website">"#,
+            )
+        );
+        // Each is left out on its own, and the others keep their order.
+        assert_eq!(
+            rendered(&open_graph("T", "D", "/i.png", "", "website", None)),
+            concat!(
+                r#"<meta property="og:title" content="T">"#,
+                r#"<meta property="og:description" content="D">"#,
+                r#"<meta property="og:image" content="/i.png">"#,
+                r#"<meta property="og:type" content="website">"#,
+            )
+        );
+        assert_eq!(
+            rendered(&twitter_card("T", "D", "", "summary", None, None)),
+            concat!(
+                r#"<meta name="twitter:card" content="summary">"#,
+                r#"<meta name="twitter:title" content="T">"#,
+                r#"<meta name="twitter:description" content="D">"#,
+            )
+        );
     }
 
     #[test]

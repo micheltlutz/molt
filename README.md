@@ -73,12 +73,15 @@ cannot become markup, and it is enforced where the data enters, not where you re
 - Tag and attribute names are validated at write time. An invalid one is dropped, never
   repaired.
 - URL attributes (`href`, `src`, `action`, `srcset`, …) that resolve to `javascript:`,
-  `vbscript:` or `data:text/html` are written as `#`, including through character references.
+  `vbscript:` or `data:text/html` are written as `#`, including through character references,
+  and so is a `data:` document where an `<iframe>` or an SVG `<use>` would load it.
   `srcdoc` is never written with a value you did not vouch for.
 - JSON inside `<script>` goes through its own escaper, so a `</script>` in a value cannot end
   the element.
 - `raw_text`, `Node::raw`, `Attribute::raw` and `trusted_url` are the only ways around any of
-  this. They are named so an audit is one `grep`.
+  this. They are named so an audit is one `grep`, which has to know their other spellings:
+  `raw(…)` inside `html!`, and `rawText`, `rawChild` and `trustedUrl` from JavaScript
+  (`grep -rnE 'raw_text|raw\(|trusted_url|rawText|rawChild|trustedUrl'`).
 - `unsafe_code = "forbid"`, `cargo deny` on the dependency graph, four fuzz targets scheduled
   to run every night, and [`SECURITY.md`](SECURITY.md) maps every guarantee onto the OWASP
   Top 10.
@@ -213,8 +216,9 @@ welcome as a separate project that depends on this one; see [`ROADMAP.md`](ROADM
 - **`Layout` trait** — reusable page shells
 - **SEO** — Open Graph, Twitter Cards, the common `<meta>` block, and a `SeoBuilder` with
   canonical and `hreflang` links, locales, image size and alt, `theme-color` and `robots`
-- **Accessibility** — ARIA helpers plus an audit that finds images without `alt`, buttons
-  with no accessible name, iframes without a title
+- **Accessibility** — ARIA helpers plus an audit of a component or of a whole page: images
+  without `alt`, buttons, links and fields with no accessible name, a page with no language
+  or title, a label that points at nothing. Each finding names the WCAG criterion it serves
 - **Sitemaps and RSS 2.0** — sitemap entries can list `hreflang` alternates
 - **Static site generation** — atomic writes, asset and directory copying, content-hashed file
   names, a `clean()` that only empties a directory Molt made, optional parallelism

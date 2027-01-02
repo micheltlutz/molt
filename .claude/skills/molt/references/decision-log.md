@@ -103,7 +103,7 @@ lose.
 discontinued after Molt 1.0.0, and it is now the reference for its own behaviour. The four
 golden fixtures pin the output of valid input. Where behaviour is unsafe or wrong, fix it
 instead of keeping an old output for its own sake. A change that alters output is complete
-with a test asserting the rendered string, an entry in `CHANGELOG.md` (*Security* or
+with a test asserting the rendered string, an entry in `CHANGELOG.md` (*Security*, *Fixed* or
 *Breaking*) and a row in `MIGRATION.md`'s *Output changes* table. The history of what the
 port found, and where it was reported, is in `docs/history/`. *Examples:* `isPermaLink`,
 `data:` in frames, `srcdoc`, contextual `<` `>` escaping.
@@ -151,7 +151,7 @@ port found, and where it was reported, is in `docs/history/`. *Examples:* `isPer
   first. It made `Element::new("Link").text("Home")`, an ordinary element in 2.0.1, a void one
   whose text is dropped: content lost in a patch release, and no script stopped by it. Its 12
   to 20% on the wide benchmarks was the scan that replaced `is_void`'s binary search, not the
-  case folding; that scan alone is a candidate for its own change (the numbers are in
+  case folding; that scan alone was applied in 2.1.0 (the numbers are in
   `performance.md`). *Changes if:* a minor release decides that `IMG` is `img`, with its row
   in `MIGRATION.md`.
 - **A raw-text tag marked `self_closing` gets its closing tag; any other non-void tag keeps the
@@ -202,6 +202,144 @@ port found, and where it was reported, is in `docs/history/`. *Examples:* `isPer
   the grep (`Node::Text(`, `Node::Raw(`). *Changes if:* a major version gives the three
   variants three payload types.
 
+## The review before 2.1.0
+
+- **The marker question is asked twice, not moved.** `prepare` asks whether the output
+  directory is missing or empty, makes it, and asks again before it leaves the marker. *Why:*
+  through a component that does not exist yet (`site/../public`) the system answers "not
+  found" for a directory that is there and full, and making the path then makes it name that
+  directory (L50). The first question is kept because it is what every later write pays: one
+  `lstat` that finds the marker. *Rejected:* refusing `..` in the output directory (a relative
+  `../dist` is an ordinary way to write next to a project) and resolving the path by hand
+  (a second, home-made `canonicalize`). *Known cost:* when the component that does not exist
+  is below the directory itself (`fresh/x/..`), making the path makes `x` inside it, the
+  second question finds the directory not empty, and no marker is left even though Molt made
+  it: `clean()` refuses a directory it could have taken. That errs to the safe side and has a
+  plain fix (name the directory without the detour), so it stays. *Changes if:* a build tool
+  is shown to hand Molt such a path.
+- **On an SVG `<use>` every `data:` URL is blocked, with no raster exception.** *Why:* `<use>`
+  copies the element its URL names into the page's own tree, so a handler in it is a handler
+  of the page, and nothing a `<use>` can refer to is a raster image. Chromium stopped loading
+  `data:` there; the rule is for the engines that still do. *Changes if:* never; `trusted_url`
+  is the way to write one you made.
+- **An SVG animation is the second way into that `href`, and is checked as one.** In `values`,
+  `to`, `from` and `by` of `set` and the `animate…` elements a `data:` URL is blocked unless
+  it is exactly a raster image. *Why:* `<set attributeName="href" to="data:…">` inside a
+  `<use>`, or beside it with its own `href` pointing at it, writes the URL where the rule
+  above would have refused it (L46: every spelling of a context rule). The raster exception
+  exists here and not on `<use>` because the writer cannot see the target, and an animated
+  `<image href>` that swaps one bitmap for another is an ordinary thing to write. *Not done:*
+  an XLink prefix other than `xlink:` (`xl:href` with its own `xmlns`). It means something
+  only in a page served as XML, where any prefix can be bound and the writer cannot see the
+  binding; in HTML the parser knows `xlink:href` alone.
+- **A `data:` document in `href`, `action` or `formaction` is still written**, `text/html`
+  aside. *Why:* as a top-level navigation the browser refuses it, and in a frame it runs in an
+  origin of its own, which is what a link to the author's own site does too, and that link is
+  allowed. Blocking by media type would also stop `<a download href="data:image/svg+xml,…">`.
+  The sentence in `SECURITY.md` that gave only the top-level reason was wrong about frames and
+  now says both. *Changes if:* a browser is shown to give such a document the page's origin.
+- **`csp_hash` follows the parser for line endings and for nothing else.** A CR LF and a lone
+  CR are hashed as one LF. *Why:* the browser hashes the text it parsed, and the parser has
+  normalised the line endings by then; a script kept in a file with CRLF got a hash the
+  browser refused. *Not done:* U+0000, which the parser replaces with U+FFFD in script data:
+  read in the specification, run in no browser, and no script has one.
+- **The feed's self link can be said (`RssGenerator::self_link`); the guess stays the
+  default.** *Why:* `{link}/feed.xml` is right for the usual site and wrong for a feed saved
+  anywhere else, and removing the default would drop the element from every feed that relies
+  on it. A value that is not `http(s)` is left out and not replaced by the guess: drop, never
+  repair.
+- **An Open Graph or Twitter tag with nothing to say is not written, and the guard is in the
+  functions.** `open_graph` and `twitter_card` leave out `og:image`, `og:url` and
+  `twitter:image` when the value is empty, as `common` already left out `keywords`. *Why:*
+  `SeoBuilder` passed `""` for an image or a URL nobody set, and `content=""` gives the empty
+  string as the address. In the functions and not in the builder, so that the two ways in
+  agree. *Known cost:* the list they return is shorter by one for each, which code that counts
+  the tags or indexes them sees (`MIGRATION.md` says so). The tags that describe the image
+  (`og:image:width`, `og:image:height`, `og:image:alt`, `twitter:image:alt`) go with it: in
+  Open Graph a structured property belongs to the `og:image` before it, and without one they
+  describe nothing. *Rejected:* `Option<&str>`
+  parameters, which would say it in the type and break every caller in a minor version.
+  *Changes if:* a major version, where the parameters can become `Option`.
+- **`script_deferred` is a helper and `defer` is not made the default of `script_src`.**
+  *Why:* a script that must run before the page is read (a theme switch) is written with
+  `script_src` today, and changing what it writes would move it to after the parse on every
+  site that upgrades. No `script_async` either: `bool_attr("async")` says it, and the helper
+  exists for the choice that is right for most scripts, not for each attribute.
+- **An output change that is neither a security fix nor a break is entered under *Fixed*.**
+  `AGENTS.md` and `golden-fixtures.md` named *Security* and *Breaking* only, and 2.0.2 had
+  already put a `csp_hash` correction under *Fixed*; the rule now names all three. *Why:* a
+  wrong self link in a feed is a bug, and calling its correction a break in a minor version
+  says something false about semver. What makes the change findable is unchanged: the test,
+  the changelog entry and the *Output changes* row.
+
+## The accessibility audit (2.1.0)
+
+- **New rules go to `audit_document`; `audit` keeps its five.** *Why:* `debug_assert_accessible`
+  is built on `audit`, so a rule added there stops a debug build that passed the day before, on
+  a tree nobody changed. A rule that an existing check got wrong is another matter: it is fixed
+  in place, in a minor version, and the changelog lists what is newly reported. Most of the new
+  rules could not live in `audit` anyway: a subtree does not know the page's language, or
+  whether a `<label for>` exists. *Rejected:* a configurable rule set (`AuditOptions` with a
+  list to skip): `A11yIssue::rule` lets the caller filter the result, which needs no new type.
+  *Changes if:* a major version, where `audit` and `debug_assert_accessible` can take the
+  subtree share of the page rules (an empty heading, a `<select>` with no label).
+- **What the audit cannot read counts as content.** A `Node::Raw` that is not blank and a
+  custom element give their parent an accessible name. *Why:* the audit reads a tree, and
+  those two show what only a parser or a script knows; a false alarm on every icon component
+  teaches people to switch the assertion off. *Changes if:* never for `Raw`; a custom element
+  could be asked for an `aria-label` if a real project wants the stricter reading. A `<slot>`
+  is taken the same way: what fills it is on the page that uses the component.
+- **On a page with raw markup the rules that say "it is not on the page" stand down.** A
+  reference is not reported as broken, a field with an `id` is taken to have its label, and raw
+  markup in the `<head>` is taken to hold the title. Raw means a `Node::Raw` or a `raw_text`
+  with a `<` in it, outside the elements the parser reads as text (a `<` in a script starts
+  no element). *Why:* a page whose body is rendered Markdown keeps its headings and their ids
+  in raw markup, and an audit that calls every link to them broken is switched off. *Rejected:*
+  looking for the id in the raw text. As a substring search it is quadratic in a page with
+  many unresolved references, and as a lexer of `id=` it is a second, approximate HTML parser.
+  *Changes if:* a project with raw bodies asks for these rules; the lexer is then the way,
+  with its limits written down.
+- **The audit reads the page that is written, in both of its passes.** Nothing under an unsafe
+  tag name and nothing inside a void or a self-closing element is read, because the writer
+  drops it; the index of ids and the walk share the two predicates. *Why:* the first version
+  indexed with `Element::descendants`, which is a search of the tree and descends where the
+  writer does not, so a `<label>` inside an `<img>` labelled a field on a page that had no
+  such label.
+- **`aria-hidden="true"` switches off the name rules, and only those.** A link, a button or a
+  heading under it, or carrying it, is not asked for a name; an `<img>` still needs its `alt`
+  attribute and a field its label. *Why:* a second link to the same place, hidden from
+  assistive technology and taken out of the tab order, is a pattern 2.0.2 accepted (by
+  accident: any child counted as a name) and is right. The defect next to it, a hidden
+  element the keyboard still stops on, has its own rule (next entry).
+- **`hidden-focus` is asked of the outermost element that carries `aria-hidden="true"`, never
+  of what is under one.** A link with `href`, a button, a field, or anything with a `tabindex`
+  of 0 or more is reported when it carries the attribute, nothing around it does (`<html>`
+  included), and it can be reached: not `disabled`, by itself or by a `<fieldset>` around it,
+  not `tabindex="-1"`, no `hidden` or `inert` on it or around it. *Why:* the first version
+  reported every focusable descendant of a hidden element, which is every closed dialog and
+  off-canvas menu written the usual way (`aria-hidden="true"` on the container, `display:
+  none` in the style sheet until a script opens it). The audit reads a tree and no style
+  sheet, and a rule that is wrong on each of those is switched off. On the element itself the
+  same doubt is rare, and the finding is the common real one: a second link made for the eye
+  and left in the tab order. *Not chased:* a `<summary>`, an `<iframe>`, `contenteditable` and
+  media controls, each focusable only in a context the rule would have to reconstruct; and the
+  controls in the first `<legend>` of a disabled fieldset, which stay enabled and are taken
+  here for disabled. What a `<template>` holds is reported: it is the markup a script will
+  put on the page. `tabindex` is read as HTML reads an integer (`3px` is 3, `-0` is 0), since
+  a guess there is a false alarm or a miss, and a number too large for 32 bits is taken as no
+  number: what the engines do with one was not run in a browser, and that reading is the one
+  that reports less.
+  *Changes if:* the audit is ever given the style sheet; or a project asks for the descendants
+  and accepts saying which containers are really closed.
+- **A `title` on a descendant names the element around it**, as the accessible-name
+  computation has it, and text in a `<style>`, a `<script>` or a `<template>` does not, since
+  no one is shown it.
+- **The name of an element is collected on the way out of the walk, not asked of it on the way
+  in.** *Why:* asking each link whether anything below it is text walks its subtree again,
+  which is quadratic in a chain of nested links and is the shape a hostile tree takes
+  (`auditing_a_chain_of_nameless_links_reports_each_one`). The price is that issues are found in
+  post-order and sorted back into document order at the end.
+
 ## Repository layout for agents (2026-10-20)
 
 - **`AGENTS.md` is the map; the rules live in `.claude/rules/`, one file per topic, scoped
@@ -226,6 +364,13 @@ port found, and where it was reported, is in `docs/history/`. *Examples:* `isPer
 
 ## Open decisions (not taken yet)
 
+- Whether an RSS `<description>` is text or HTML. Today it is escaped for XML only, and a
+  reader reads it as HTML, so it is markup by contract and text from a visitor has to be
+  escaped by the caller (`RssItem` documents it). Making it text (escape as text, then as
+  XML) is the safe default and the one the rest of the crate takes, but it changes the
+  bytes of every description with `<`, `>` or `&` in it, the `feed.xml` fixture included,
+  and takes markup away from feeds that send it on purpose: it needs a second, explicit
+  way to pass HTML, and a major or a loudly announced minor version.
 - Whether `Box<Element>` inside `Node` is worth a visible change to the public enum (needs a
   `size_of` measurement first).
 - A safe JSON-LD helper (#26) versus documenting `raw_text` as unsafe for `<script>`.

@@ -55,7 +55,9 @@ Shapes that carry a required or defaulted argument, and so do not fit the table 
 | --- | --- |
 | `link_to(href)` | `<a href="…">` |
 | `image(src, alt)` | `<img src="…" alt="…">` — `alt` is required |
+| `image_sized(src, alt, width, height)` | `<img src="…" alt="…" width="…" height="…">` — the size keeps the page from shifting when the image loads |
 | `script_src(src)` | `<script src="…">` |
+| `script_deferred(src)` | `<script src="…" defer>` — fetched beside the page and run when it has been parsed |
 | `stylesheet(href)` | `<link href="…" rel="stylesheet">` |
 | `button_typed(type)` | `<button type="…">` |
 | `input_named(type, name)` | `<input type="…" name="…">` |

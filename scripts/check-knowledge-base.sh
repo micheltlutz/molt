@@ -6,8 +6,9 @@
 # naming the tests or files that enforce it. A lesson whose guard was renamed or deleted is
 # a claim nothing checks any more, so this script turns that into a failure instead of
 # letting the knowledge rot quietly. It also checks that every relative link under .claude/
-# resolves, that every rule's `paths:` glob still matches a tracked file, and that AGENTS.md
-# lists every rule, command and agent, so none of them can go stale unnoticed.
+# resolves, that every rule's `paths:` glob still matches a tracked file, that AGENTS.md
+# lists every rule, command and agent, and that no code, test or script points at the history
+# of the port, so none of them can go stale unnoticed.
 #
 # Run by scripts/verify.sh. Usage: ./scripts/check-knowledge-base.sh
 
@@ -92,6 +93,18 @@ if command -v cargo >/dev/null 2>&1; then
     printf '%s\n' "$listing" | grep -qx -- "$file" || fail "$file (not in \`cargo package --list\`)"
   done
 fi
+
+# 1g. The history of the port lives in one directory, which is left out of the published crate.
+#     Nothing that is compiled or run may send a reader there: on docs.rs the path leads
+#     nowhere. The search is for the directory, for its two documents by name and for the
+#     library Molt was ported from, in any case and in files not yet added; a comment that
+#     says only "the spec" is beyond it. Each name is put together from halves so that this
+#     file does not find itself.
+HISTORY="docs/""history"
+for hit in $(git grep -l -i --untracked -e "$HISTORY" -e "wing""ed" -e "MOLT_""SPEC" -e "PORT""ING\.md" \
+  -- src tests benches examples fuzz scripts 2>/dev/null); do
+  fail "$hit names $HISTORY, one of its documents or the library Molt was ported from"
+done
 
 # 1e. AGENTS.md is the map an agent reads first; a rule, command or agent it does not list
 #     is one nobody is told about.

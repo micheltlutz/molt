@@ -1,3 +1,92 @@
+# Migrating from 2.0.2 to 2.1.0
+
+2.1.0 adds a page-wide accessibility audit and fixes what a review of 2.0.2 found. No public
+item was removed or changed. The four golden fixtures are unchanged, so a page that does none
+of what the tables below name renders the same bytes as before.
+
+One thing can ask for an edit. `use molt::prelude::*` now brings in `image_sized` and
+`script_deferred`: if a helper of yours has one of those names and reaches the same module
+through another glob import, the compiler answers `E0659` ("`image_sized` is ambiguous").
+Import yours by name, or drop it for Molt's. A helper defined in the module that has the glob
+import keeps winning, as before.
+
+1. Bump the dependency: `molt-framework = "2.1"`.
+2. Render and diff your pages and your feed. A difference is one of the rows below.
+3. If a `Content-Security-Policy` of yours carries a hash from `Element::csp_hash` for a
+   script or a style sheet whose source has Windows line endings, compute it again: the old
+   one never matched.
+4. If a build of yours spells its output directory through `..` (`site/../public`), look for a
+   `.molt-output` in a directory Molt did not create, and delete it: 2.0.2 could leave one
+   there, and with it `clean()` empties the directory, your files included.
+5. Run your debug build, not only `--release`, where `debug_assert_accessible` is compiled
+   away. It now stops on defects `audit` used to miss, with a message that starts
+   `accessibility audit found`; the third table says which. If you told findings apart by the
+   text of `A11yIssue::message`, use `A11yIssue::rule`: some sentences changed.
+
+## Output changes (no edit needed)
+
+| input | 2.0.2 | 2.1.0 |
+| --- | --- | --- |
+| `Element::new("use").attr("href", "data:image/svg+xml,…")`, or `xlink:href`, with any media type | written | `#` |
+| `Element::new("set").attr("to", "data:image/svg+xml,…")`: a `data:` URL that is not a raster image in `values`, `to`, `from` or `by` of `<set>` or an `<animate…>` element | written | `#` |
+| `link().attr("imagesrcset", "/a.png 1x, javascript:… 2x")` | written | `#` (as `srcset` already was) |
+| `script().raw_text("a\r\nb").csp_hash()`: a CR LF or a lone CR in a `<script>` or `<style>` | the hash of the bytes with the CR; the browser hashes the text it parsed and refused the script | the hash of the text with `\n`, which is what the browser parsed |
+| `RssGenerator::new(title, "https://example.com/", description)`: a channel link that ends in `/` | `<atom:link href="https://example.com//feed.xml" …>` | `<atom:link href="https://example.com/feed.xml" …>` |
+| a channel link with no host (`https:///`) | `<atom:link href="https:////feed.xml" …>` | no `<atom:link>` |
+| `SitemapUrl::new(loc).priority(-0.0)`: a negative zero | `<priority>-0.0</priority>` | `<priority>0.0</priority>` |
+| `SeoBuilder::new(title, description)` on which `.image(…)` or `.url(…)` was not called; `open_graph`, `open_graph_article` or `twitter_card` given `""` for the image or the URL | `<meta property="og:image" content="">`, `<meta property="og:url" content="">`, `<meta name="twitter:image" content="">` | the tag is not written |
+| `SeoBuilder` with `.image_size(…)` or `.image_alt(…)` and no `.image(…)` | `og:image:width`, `og:image:height`, `og:image:alt` and `twitter:image:alt`, after an `og:image` with an empty `content` | none of them: they describe an image, and there is none |
+
+A `<use>` that refers to a fragment (`#icon`) or to a sprite file (`/sprite.svg#icon`) is
+written as before, and so is an animation to a `data:image/png` (or `jpeg`, `gif`, `webp`,
+`avif`, `bmp`). If you built the `data:` URL yourself, `trusted_url` writes it as given. If
+your feed is not at `feed.xml` under the channel link, say where it is with
+`RssGenerator::self_link`. The hash from `csp_hash` is for a `Content-Security-Policy`; for an
+`integrity` attribute hash the bytes of the file as it is served. `open_graph`,
+`open_graph_article`, `twitter_card` and `SeoBuilder::build` return one tag fewer for each
+address left empty: code that counts the tags, or takes one by its position in the list,
+should look for it by its `property` (Open Graph) or its `name` (Twitter) instead.
+
+## `StaticSiteGenerator`: a directory reached through `..`
+
+| situation | 2.0.2 | 2.1.0 |
+| --- | --- | --- |
+| the first write when the output directory is spelled through a component that does not exist yet (`site/../public`) and names a directory that has files in it | writes the file, creates `site`, and leaves `.molt-output` in `public` | writes the file, creates `site`, leaves no marker; `clean()` keeps answering `SsgError::UnsafeCleanTarget` |
+| the same spelling of a directory that is missing or empty (`site/../fresh`) | marked | marked, as any first write |
+| a spelling whose missing component is inside the directory itself (`fresh/x/..`) | writes the file, creates `fresh/x`, marks `fresh` | writes the file, creates `fresh/x`, leaves no marker: when the question is asked again `fresh` holds `x`. `clean()` answers `SsgError::UnsafeCleanTarget`; name the directory without the detour |
+
+## `accessibility::audit`: what it reports
+
+The five rules are the same. Their answers changed where they were wrong, and
+`debug_assert_accessible` follows them. The new rules (page language and title, labels that
+point at a field, broken id references, empty headings, a viewport that stops zoom, something
+focusable that carries `aria-hidden`) are in `audit_document` only, so they cannot stop a
+build that does not call it.
+
+| tree | 2.0.2 | 2.1.0 |
+| --- | --- | --- |
+| `hidden_input("_csrf", token)`, `input type="submit"`, `type="reset"` | reported (no label) | not reported |
+| an `<input>` inside a `<label>` | reported | not reported |
+| an `<input>`, a `<button>` or a link whose only name is a `title` | reported | not reported |
+| `a()` without `href` and without text | reported | not reported: it is not a link |
+| `button().aria_attr("hidden", "true")` | reported | not reported: it is not announced |
+| `br().child(img().attr("src", "/a.png"))`: a defect inside a void element, or under an unsafe tag name | reported | not reported: it is not written |
+| `link_to("/").child(image("/logo.svg", ""))`, `button().child(span())`: content that is no text | not reported | reported: no accessible name |
+| `link_to("/p").child(img().attr("src", "/p.jpg"))`: a link around an image with no `alt` | one issue, on the `<img>` | two, on the `<a>` and then on the `<img>` |
+| `button().child(style().raw_text("…"))`: only the text of a `<style>`, a `<script>` or a `<template>` | not reported | reported |
+| `button().aria_attr("label", "")`, an empty `aria-labelledby`, a blank `title` on an `<iframe>` | not reported | reported |
+| `input().set_id("")`: an empty `id` | not reported | reported: it is no id |
+| text only under `aria-hidden="true"` | not reported | reported |
+| `input type="image"` with an `id` and no `alt`; `input type="button"` with an `id` and no `value` | not reported | reported |
+| `Element::new("IMG")` without `alt`: a tag not in lower case | not looked at | reported |
+
+A custom element (`<app-icon>`), a `<slot>`, a `Node::Raw` and an element with a `title`
+inside a link or a button still count as its name: what the first three show cannot be read
+from the tree. A link under `aria-hidden="true"` is accepted as before. To skip one rule,
+filter on `A11yIssue::rule`.
+
+---
+
 # Migrating from 2.0.1 to 2.0.2
 
 2.0.2 is a security release. No public item changed and no code needs an edit. What changes is

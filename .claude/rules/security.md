@@ -33,8 +33,8 @@ Every place a caller-controlled string reaches the output is a row in the surfac
   symlink refusal and the atomic write. Destructive functions have a pure guard, and the
   guard is what the tests exercise; never point them at the real working directory (L5).
   `clean()` also checks ownership, not just that the path is not catastrophic (L41), and
-  the marker that proves it is left only where the claim is true (L47) and is a name no
-  path may spell (L49).
+  the marker that proves it is left only where the claim is true (L47), is a name no
+  path may spell (L49), and is decided by asking the directory, not its spelling (L50).
 - **`unsafe` is forbidden** crate-wide, tests included. If it seems necessary, the plan is
   wrong: stop and say so.
 - A security fix that changes output for some input updates `SECURITY.md`, `CHANGELOG.md`
