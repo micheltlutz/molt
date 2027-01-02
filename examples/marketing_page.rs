@@ -48,10 +48,9 @@ fn main() {
             footer().child(p().text("© 2026 RideKeeper — built with Rust & molt")),
         ]);
 
-    // The audit is a development aid; it costs nothing in a release build.
-    let issues = molt::accessibility::audit(&page.root().into());
-    for issue in &issues {
-        eprintln!("a11y: <{}> — {}", issue.tag, issue.message);
+    // The audit is a development aid: it reads the page where it is, without copying it.
+    for issue in molt::accessibility::audit_document(&page) {
+        eprintln!("a11y: {issue}");
     }
 
     println!(
