@@ -11,6 +11,13 @@ and are a different version line.
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
+Adds a page-wide accessibility audit and two helpers, and fixes what a review of 2.0.2 found,
+four of the fixes under *Security*: upgrade. No public item was removed or changed. The
+rendered output changes only for the inputs listed in [`MIGRATION.md`](MIGRATION.md), and the
+four golden fixtures are unchanged.
+
 ### Security
 
 Found in an audit of the output surface of 2.0.2 and in the review of its fixes. Nothing gets
