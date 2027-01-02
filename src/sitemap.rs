@@ -311,7 +311,9 @@ fn is_valid_alternate((hreflang, href): &(String, String)) -> bool {
 
 /// A priority the protocol can hold: clamped into `0.0..=1.0`, and `None` for `NaN`/infinity.
 fn valid_priority(priority: f64) -> Option<f64> {
-    priority.is_finite().then(|| priority.clamp(0.0, 1.0))
+    // `-0.0` is not below `0.0`, so the clamp returns it with its sign, and it would be
+    // written as `-0.0`. Nothing else in the range is negative, so `abs` touches only that.
+    priority.is_finite().then(|| priority.clamp(0.0, 1.0).abs())
 }
 
 /// Formats a priority with at least one decimal place.
@@ -420,6 +422,9 @@ mod tests {
         };
         assert!(render(7.0).contains("<priority>1.0</priority>"));
         assert!(render(-3.0).contains("<priority>0.0</priority>"));
+        // A negative zero is inside the range as a number and outside it as text.
+        assert!(render(-0.0).contains("<priority>0.0</priority>"));
+        assert!(render(-0.0 * 0.5).contains("<priority>0.0</priority>"));
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(!render(bad).contains("<priority>"), "{bad}");
         }
